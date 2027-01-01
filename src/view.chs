@@ -28,7 +28,7 @@ pub record EditorState:
 
 # Creates initial editor state for a loaded or empty buffer.
 pub task state_new(buf: buffer.TextBuffer, rows: NUMBER, cols: NUMBER) -> EditorState:
-    mut msg: TEXT = "Ctrl+S Save | Ctrl+Q Quit | Ctrl+G Line | Ctrl+F Find"
+    mut msg: TEXT = "Ctrl+S Save | Ctrl+Q Quit | Ctrl+Z/Y Undo/Redo | Ctrl+G Line | Ctrl+F Find"
     if buf.path != "" and buf.path does not exist:
         msg = f"New file: {buf.path}"
     return EditorState(
@@ -418,8 +418,7 @@ task submit_save_as(st: EditorState) -> EditorState:
     imm target: TEXT = trim st.prompt_input
     if target == "":
         return cancel_prompt(st)
-    imm b = st.buf
-    imm named = buffer.TextBuffer(lines: b.lines, path: target, dirty: b.dirty)
+    imm named = buffer.buffer_with_path(st.buf, target)
     imm saved = buffer.buffer_save(named)
     imm msg: TEXT = if saved.dirty then "Save failed!" else f"Saved {saved.path}"
     return EditorState(
@@ -542,6 +541,8 @@ task handle_normal_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.CtrlS -> return handle_save(st)
         term.KeyKind.CtrlG -> return enter_prompt(st, PromptMode.GotoLine, "")
         term.KeyKind.CtrlF -> return enter_prompt(st, PromptMode.Find, st.last_query)
+        term.KeyKind.CtrlZ -> return handle_undo(st)
+        term.KeyKind.CtrlY -> return handle_redo(st)
         term.KeyKind.Up -> return move_cursor(st, st.row - 1, st.col)
         term.KeyKind.Down -> return move_cursor(st, st.row + 1, st.col)
         term.KeyKind.Left -> return move_left(st)
@@ -556,6 +557,18 @@ task handle_normal_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.Tab -> return apply_edit(st, buffer.buffer_insert_char(st.buf, st.row, st.col, "    "), "")
         term.KeyKind.Char -> return apply_edit(st, buffer.buffer_insert_char(st.buf, st.row, st.col, ev.ch), "")
         term.KeyKind.Esc -> return st
+
+# Reverts the last edit operation in the buffer.
+task handle_undo(st: EditorState) -> EditorState:
+    if not buffer.buffer_can_undo(st.buf):
+        return st
+    return apply_edit(st, buffer.buffer_undo(st.buf, st.row, st.col), "Undo")
+
+# Re-applies the last undone operation in the buffer.
+task handle_redo(st: EditorState) -> EditorState:
+    if not buffer.buffer_can_redo(st.buf):
+        return st
+    return apply_edit(st, buffer.buffer_redo(st.buf, st.row, st.col), "Redo")
 
 # Loads an optional path or initializes an empty buffer (keeps main.chs free of diamond imports).
 pub task open_initial_state(file_path: TEXT) -> EditorState:

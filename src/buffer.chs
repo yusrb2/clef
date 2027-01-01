@@ -1,11 +1,40 @@
-# src/buffer.chs — Line-based MVP text buffer with safe slicing, dirty tracking, and atomic save.
-# The public `buffer_*` API is decoupled from internal storage so a Piece Table can replace `lines` later.
+# src/buffer.chs — Piece Table text buffer (SoA layout) with Undo/Redo and atomic save.
+# Uses Structure-of-Arrays (`LIST<NUMBER>` / `LIST<TEXT>`) to match Chant 1.1.0 locked list types.
+# Preserves the public `buffer_*` API used by `view.chs` and `main.chs`.
 
-# Represents an open text document in memory.
+const SRC_ORIGINAL: NUMBER = 0
+const SRC_ADD: NUMBER = 1
+
+const OP_INSERT: NUMBER = 0
+const OP_DELETE: NUMBER = 1
+
+# A single edit operation entry decoded from the undo/redo SoA logs.
+pub record EditOp:
+    kind: NUMBER
+    pos: NUMBER
+    text: TEXT
+    row: NUMBER
+    col: NUMBER
+
+# Represents an open text document backed by a Structure-of-Arrays Piece Table.
 pub record TextBuffer:
-    lines: LIST<TEXT>
+    original: TEXT
+    add_buf: TEXT
+    piece_src: LIST<NUMBER>
+    piece_start: LIST<NUMBER>
+    piece_len: LIST<NUMBER>
     path: TEXT
     dirty: FLAG
+    undo_kind: LIST<NUMBER>
+    undo_pos: LIST<NUMBER>
+    undo_text: LIST<TEXT>
+    undo_row: LIST<NUMBER>
+    undo_col: LIST<NUMBER>
+    redo_kind: LIST<NUMBER>
+    redo_pos: LIST<NUMBER>
+    redo_text: LIST<TEXT>
+    redo_row: LIST<NUMBER>
+    redo_col: LIST<NUMBER>
 
 # Result of a forward text search within a buffer.
 pub record SearchHit:
@@ -60,72 +89,334 @@ pub task clamp_num(val: NUMBER, lo: NUMBER, hi: NUMBER) -> NUMBER:
         return hi
     return val
 
-# Creates an empty untitled buffer containing one blank line.
+# Fetches element at `target` from a LIST<NUMBER>, returning 0 if out of range.
+task num_at(xs: LIST<NUMBER>, target: NUMBER) -> NUMBER:
+    mut idx: NUMBER = 0
+    for item in xs:
+        if num_eq(idx, target):
+            return item
+        idx += 1
+    return 0
+
+# Fetches element at `target` from a LIST<TEXT>, returning "" if out of range.
+task text_at(xs: LIST<TEXT>, target: NUMBER) -> TEXT:
+    mut idx: NUMBER = 0
+    for item in xs:
+        if num_eq(idx, target):
+            return item
+        idx += 1
+    return ""
+
+# Returns a copy of `xs` with the last element removed.
+task pop_num(xs: LIST<NUMBER>) -> LIST<NUMBER>:
+    imm n = count of xs
+    mut out: LIST<NUMBER> = []
+    mut idx: NUMBER = 0
+    for item in xs:
+        if idx < n - 1:
+            add item to out
+        idx += 1
+    return out
+
+# Returns a copy of `xs` with the last element removed.
+task pop_text(xs: LIST<TEXT>) -> LIST<TEXT>:
+    imm n = count of xs
+    mut out: LIST<TEXT> = []
+    mut idx: NUMBER = 0
+    for item in xs:
+        if idx < n - 1:
+            add item to out
+        idx += 1
+    return out
+
+# Returns a copy of `xs` with `val` appended.
+task push_num(xs: LIST<NUMBER>, val: NUMBER) -> LIST<NUMBER>:
+    mut out: LIST<NUMBER> = []
+    for item in xs:
+        add item to out
+    add val to out
+    return out
+
+# Returns a copy of `xs` with `val` appended.
+task push_text(xs: LIST<TEXT>, val: TEXT) -> LIST<TEXT>:
+    mut out: LIST<TEXT> = []
+    for item in xs:
+        add item to out
+    add val to out
+    return out
+
+# Creates a new TextBuffer from raw initial text and path.
+task buffer_from_original(initial: TEXT, path: TEXT) -> TextBuffer:
+    mut p_src: LIST<NUMBER> = []
+    mut p_start: LIST<NUMBER> = []
+    mut p_len: LIST<NUMBER> = []
+    imm n = text_len(initial)
+    if n > 0:
+        add SRC_ORIGINAL to p_src
+        add 0 to p_start
+        add n to p_len
+    imm empty_n1: LIST<NUMBER> = []
+    imm empty_n2: LIST<NUMBER> = []
+    imm empty_n3: LIST<NUMBER> = []
+    imm empty_n4: LIST<NUMBER> = []
+    imm empty_n5: LIST<NUMBER> = []
+    imm empty_n6: LIST<NUMBER> = []
+    imm empty_n7: LIST<NUMBER> = []
+    imm empty_n8: LIST<NUMBER> = []
+    imm empty_t1: LIST<TEXT> = []
+    imm empty_t2: LIST<TEXT> = []
+    return TextBuffer(
+        original: initial,
+        add_buf: "",
+        piece_src: p_src,
+        piece_start: p_start,
+        piece_len: p_len,
+        path: path,
+        dirty: false,
+        undo_kind: empty_n1,
+        undo_pos: empty_n2,
+        undo_text: empty_t1,
+        undo_row: empty_n3,
+        undo_col: empty_n4,
+        redo_kind: empty_n5,
+        redo_pos: empty_n6,
+        redo_text: empty_t2,
+        redo_row: empty_n7,
+        redo_col: empty_n8,
+    )
+
+# Creates an empty untitled buffer.
 pub task buffer_empty() -> TextBuffer:
-    mut lines: LIST<TEXT> = []
-    add "" to lines
-    return TextBuffer(lines: lines, path: "", dirty: false)
+    return buffer_from_original("", "")
 
 # Creates an empty named buffer (used when opening a file that does not yet exist).
 pub task buffer_new_named(path: TEXT) -> TextBuffer:
-    mut lines: LIST<TEXT> = []
-    add "" to lines
-    return TextBuffer(lines: lines, path: path, dirty: false)
+    return buffer_from_original("", path)
 
-# Loads a file from disk into a TextBuffer. Missing files open as a new named buffer.
+# Returns a copy of `buf` with an updated file path (preserves pieces and history).
+pub task buffer_with_path(buf: TextBuffer, new_path: TEXT) -> TextBuffer:
+    return TextBuffer(
+        original: buf.original,
+        add_buf: buf.add_buf,
+        piece_src: buf.piece_src,
+        piece_start: buf.piece_start,
+        piece_len: buf.piece_len,
+        path: new_path,
+        dirty: buf.dirty,
+        undo_kind: buf.undo_kind,
+        undo_pos: buf.undo_pos,
+        undo_text: buf.undo_text,
+        undo_row: buf.undo_row,
+        undo_col: buf.undo_col,
+        redo_kind: buf.redo_kind,
+        redo_pos: buf.redo_pos,
+        redo_text: buf.redo_text,
+        redo_row: buf.redo_row,
+        redo_col: buf.redo_col,
+    )
+
+# Loads a file from disk into a Piece Table TextBuffer. Missing files open as a new named buffer.
 pub task buffer_load(path: TEXT) -> TextBuffer:
     if path == "":
         return buffer_empty()
     if path does not exist:
         return buffer_new_named(path)
-    mut clean: LIST<TEXT> = []
+    mut full: TEXT = ""
+    mut first: FLAG = true
     for line in file path or stop "Failed to open file":
-        add strip_trailing_cr(line) to clean
-    if clean is empty:
-        add "" to clean
-    return TextBuffer(lines: clean, path: path, dirty: false)
-
-# Serializes buffer lines separated by '\n'.
-pub task buffer_to_text(buf: TextBuffer) -> TEXT:
-    mut out: TEXT = ""
-    imm lines = buf.lines
-    imm total = count of lines
-    mut idx: NUMBER = 0
-    for line in lines:
-        if idx > 0:
-            out = f"{out}\n{line}"
+        imm clean = strip_trailing_cr(line)
+        if first:
+            full = clean
+            first = false
         else:
-            out = line
-        idx += 1
-    if num_eq(total, 0):
-        return ""
+            full = f"{full}\n{clean}"
+    return buffer_from_original(full, path)
+
+# Fetches the text slice for a single piece descriptor.
+task piece_slice_text(buf: TextBuffer, src: NUMBER, start: NUMBER, plen: NUMBER) -> TEXT:
+    if num_eq(src, SRC_ORIGINAL):
+        return text_slice(buf.original, start, start + plen)
+    return text_slice(buf.add_buf, start, start + plen)
+
+# Materializes the full document text by concatenating all active pieces.
+pub task buffer_to_text(buf: TextBuffer) -> TEXT:
+    imm p_src = buf.piece_src
+    imm p_start = buf.piece_start
+    imm p_len = buf.piece_len
+    imm n = count of p_src
+    mut out: TEXT = ""
+    mut i: NUMBER = 0
+    while i < n:
+        imm chunk = piece_slice_text(buf, num_at(p_src, i), num_at(p_start, i), num_at(p_len, i))
+        out = f"{out}{chunk}"
+        i += 1
     return out
 
-# Atomically writes buffer content to `<path>.tmp` and renames it over `<path>`.
-# Returns true on success and marks the returned buffer clean; otherwise leaves original untouched.
-pub task buffer_save(buf: TextBuffer) -> TextBuffer:
-    if buf.path == "":
+# Returns the total byte length of the active document.
+pub task buffer_byte_len(buf: TextBuffer) -> NUMBER:
+    imm p_len = buf.piece_len
+    mut total: NUMBER = 0
+    for plen in p_len:
+        total += plen
+    return total
+
+# Inserts `text` at byte offset `pos` in the Piece Table (without touching undo/redo logs).
+task apply_piece_insert(buf: TextBuffer, pos: NUMBER, text: TEXT) -> TextBuffer:
+    imm ins_len = text_len(text)
+    if ins_len <= 0:
         return buf
-    imm tmp_path: TEXT = f"{buf.path}.tmp"
-    imm payload: TEXT = buffer_to_text(buf)
-    write payload to tmp_path or:
+    imm target = clamp_num(pos, 0, buffer_byte_len(buf))
+    imm add_start = text_len(buf.add_buf)
+    imm next_add: TEXT = f"{buf.add_buf}{text}"
+    imm p_src = buf.piece_src
+    imm p_start = buf.piece_start
+    imm p_len = buf.piece_len
+    imm n = count of p_src
+    mut o_src: LIST<NUMBER> = []
+    mut o_start: LIST<NUMBER> = []
+    mut o_len: LIST<NUMBER> = []
+    mut cursor: NUMBER = 0
+    mut inserted: FLAG = false
+    mut i: NUMBER = 0
+    while i < n:
+        imm src = num_at(p_src, i)
+        imm st = num_at(p_start, i)
+        imm plen = num_at(p_len, i)
+        imm p_end = cursor + plen
+        if not inserted and target <= cursor:
+            add SRC_ADD to o_src
+            add add_start to o_start
+            add ins_len to o_len
+            inserted = true
+        if not inserted and target > cursor and target < p_end:
+            imm left_len = target - cursor
+            imm right_len = p_end - target
+            add src to o_src
+            add st to o_start
+            add left_len to o_len
+            add SRC_ADD to o_src
+            add add_start to o_start
+            add ins_len to o_len
+            add src to o_src
+            add st + left_len to o_start
+            add right_len to o_len
+            inserted = true
+        else:
+            add src to o_src
+            add st to o_start
+            add plen to o_len
+        cursor = p_end
+        i += 1
+    if not inserted:
+        add SRC_ADD to o_src
+        add add_start to o_start
+        add ins_len to o_len
+    return TextBuffer(
+        original: buf.original,
+        add_buf: next_add,
+        piece_src: o_src,
+        piece_start: o_start,
+        piece_len: o_len,
+        path: buf.path,
+        dirty: true,
+        undo_kind: buf.undo_kind,
+        undo_pos: buf.undo_pos,
+        undo_text: buf.undo_text,
+        undo_row: buf.undo_row,
+        undo_col: buf.undo_col,
+        redo_kind: buf.redo_kind,
+        redo_pos: buf.redo_pos,
+        redo_text: buf.redo_text,
+        redo_row: buf.redo_row,
+        redo_col: buf.redo_col,
+    )
+
+# Deletes `del_len` bytes starting at byte offset `pos` in the Piece Table (without touching logs).
+task apply_piece_delete(buf: TextBuffer, pos: NUMBER, del_len: NUMBER) -> TextBuffer:
+    if del_len <= 0:
         return buf
-    imm ok = fs_rename(tmp_path, buf.path)
-    if not ok.is_ok():
+    imm total_len = buffer_byte_len(buf)
+    imm d_start = clamp_num(pos, 0, total_len)
+    imm d_end = clamp_num(d_start + del_len, d_start, total_len)
+    if d_end <= d_start:
         return buf
-    return TextBuffer(lines: buf.lines, path: buf.path, dirty: false)
+    imm p_src = buf.piece_src
+    imm p_start = buf.piece_start
+    imm p_len = buf.piece_len
+    imm n = count of p_src
+    mut o_src: LIST<NUMBER> = []
+    mut o_start: LIST<NUMBER> = []
+    mut o_len: LIST<NUMBER> = []
+    mut cursor: NUMBER = 0
+    mut i: NUMBER = 0
+    while i < n:
+        imm src = num_at(p_src, i)
+        imm st = num_at(p_start, i)
+        imm plen = num_at(p_len, i)
+        imm p_end = cursor + plen
+        if p_end <= d_start or cursor >= d_end:
+            add src to o_src
+            add st to o_start
+            add plen to o_len
+        if p_end > d_start and cursor < d_end and d_start > cursor:
+            add src to o_src
+            add st to o_start
+            add d_start - cursor to o_len
+        if p_end > d_start and cursor < d_end and p_end > d_end:
+            add src to o_src
+            add st + (d_end - cursor) to o_start
+            add p_end - d_end to o_len
+        cursor = p_end
+        i += 1
+    return TextBuffer(
+        original: buf.original,
+        add_buf: buf.add_buf,
+        piece_src: o_src,
+        piece_start: o_start,
+        piece_len: o_len,
+        path: buf.path,
+        dirty: true,
+        undo_kind: buf.undo_kind,
+        undo_pos: buf.undo_pos,
+        undo_text: buf.undo_text,
+        undo_row: buf.undo_row,
+        undo_col: buf.undo_col,
+        redo_kind: buf.redo_kind,
+        redo_pos: buf.redo_pos,
+        redo_text: buf.redo_text,
+        redo_row: buf.redo_row,
+        redo_col: buf.redo_col,
+    )
+
+# Splits `text` on '\n' into a LIST<TEXT> (always contains at least 1 line).
+task split_lines(text: TEXT) -> LIST<TEXT>:
+    imm n = text_len(text)
+    mut out: LIST<TEXT> = []
+    mut line_start: NUMBER = 0
+    mut i: NUMBER = 0
+    while i < n:
+        if text_slice(text, i, i + 1) == "\n":
+            add text_slice(text, line_start, i) to out
+            line_start = i + 1
+        i += 1
+    add text_slice(text, line_start, n) to out
+    return out
 
 # Returns the total number of lines (always >= 1).
 pub task buffer_line_count(buf: TextBuffer) -> NUMBER:
-    imm lines = buf.lines
-    imm n = count of lines
-    if n < 1:
-        return 1
-    return n
+    imm full = buffer_to_text(buf)
+    imm n = text_len(full)
+    mut lines: NUMBER = 1
+    mut i: NUMBER = 0
+    while i < n:
+        if text_slice(full, i, i + 1) == "\n":
+            lines += 1
+        i += 1
+    return lines
 
 # Safely fetches line at `row`, returning "" if out of range.
 pub task buffer_line_at(buf: TextBuffer, row: NUMBER) -> TEXT:
-    imm lines = buf.lines
+    imm lines = split_lines(buffer_to_text(buf))
     mut idx: NUMBER = 0
     for line in lines:
         if num_eq(idx, row):
@@ -137,129 +428,257 @@ pub task buffer_line_at(buf: TextBuffer, row: NUMBER) -> TEXT:
 pub task buffer_line_len(buf: TextBuffer, row: NUMBER) -> NUMBER:
     return text_len(buffer_line_at(buf, row))
 
-# Rebuilds lines with element at `target_row` replaced by `new_line`.
-task replace_line(lines: LIST<TEXT>, target_row: NUMBER, new_line: TEXT) -> LIST<TEXT>:
-    mut out: LIST<TEXT> = []
+# Converts a (row, col) coordinate into a clamped byte offset in `full`.
+task row_col_to_offset(full: TEXT, row: NUMBER, col: NUMBER) -> NUMBER:
+    imm lines = split_lines(full)
+    imm total_rows = count of lines
+    imm r = clamp_num(row, 0, total_rows - 1)
+    mut offset: NUMBER = 0
     mut idx: NUMBER = 0
     for line in lines:
-        if num_eq(idx, target_row):
-            add new_line to out
-        else:
-            add line to out
-        idx += 1
-    return out
-
-# Inserts `ch` at (`row`, `col`) and advances the cursor column by length of `ch`.
-pub task buffer_insert_char(buf: TextBuffer, row: NUMBER, col: NUMBER, ch: TEXT) -> EditResult:
-    imm total = buffer_line_count(buf)
-    imm r = clamp_num(row, 0, total - 1)
-    imm line = buffer_line_at(buf, r)
-    imm c = clamp_num(col, 0, text_len(line))
-    imm left = text_slice(line, 0, c)
-    imm right = text_slice(line, c, text_len(line))
-    imm updated: TEXT = f"{left}{ch}{right}"
-    imm new_lines = replace_line(buf.lines, r, updated)
-    imm next_buf = TextBuffer(lines: new_lines, path: buf.path, dirty: true)
-    return EditResult(buf: next_buf, row: r, col: c + text_len(ch))
-
-# Splits the current line at (`row`, `col`) and moves the cursor to start of the new line.
-pub task buffer_insert_newline(buf: TextBuffer, row: NUMBER, col: NUMBER) -> EditResult:
-    imm total = buffer_line_count(buf)
-    imm r = clamp_num(row, 0, total - 1)
-    imm cur_line = buffer_line_at(buf, r)
-    imm c = clamp_num(col, 0, text_len(cur_line))
-    imm left = text_slice(cur_line, 0, c)
-    imm right = text_slice(cur_line, c, text_len(cur_line))
-    imm lines = buf.lines
-    mut out: LIST<TEXT> = []
-    mut idx: NUMBER = 0
-    for line in lines:
+        imm llen = text_len(line)
         if num_eq(idx, r):
-            add left to out
-            add right to out
-        else:
-            add line to out
+            return offset + clamp_num(col, 0, llen)
+        offset += llen + 1
         idx += 1
-    imm next_buf = TextBuffer(lines: out, path: buf.path, dirty: true)
-    return EditResult(buf: next_buf, row: r + 1, col: 0)
+    return text_len(full)
 
-# Joins line `row` with `row + 1` (helper for backspace at col 0 and forward delete at EOL).
-task join_with_next(buf: TextBuffer, row: NUMBER) -> EditResult:
-    imm total = buffer_line_count(buf)
-    if row < 0 or row >= total - 1:
-        return EditResult(buf: buf, row: row, col: buffer_line_len(buf, row))
-    imm first = buffer_line_at(buf, row)
-    imm second = buffer_line_at(buf, row + 1)
-    imm join_col = text_len(first)
-    imm merged: TEXT = f"{first}{second}"
-    imm lines = buf.lines
-    mut out: LIST<TEXT> = []
-    mut idx: NUMBER = 0
-    for line in lines:
-        if num_eq(idx, row):
-            add merged to out
-        if not num_eq(idx, row) and not num_eq(idx, row + 1):
-            add line to out
-        idx += 1
-    imm next_buf = TextBuffer(lines: out, path: buf.path, dirty: true)
-    return EditResult(buf: next_buf, row: row, col: join_col)
+# Converts a byte offset into a 0-based line index.
+task offset_to_row(full: TEXT, offset: NUMBER) -> NUMBER:
+    imm lim = clamp_num(offset, 0, text_len(full))
+    mut row: NUMBER = 0
+    mut i: NUMBER = 0
+    while i < lim:
+        if text_slice(full, i, i + 1) == "\n":
+            row += 1
+        i += 1
+    return row
 
-# Deletes one byte before (`row`, `col`), or joins with the previous line when `col == 0`.
+# Converts a byte offset into a 0-based column index.
+task offset_to_col(full: TEXT, offset: NUMBER) -> NUMBER:
+    imm lim = clamp_num(offset, 0, text_len(full))
+    mut last_nl: NUMBER = -1
+    mut i: NUMBER = 0
+    while i < lim:
+        if text_slice(full, i, i + 1) == "\n":
+            last_nl = i
+        i += 1
+    return lim - (last_nl + 1)
+
+# Records an edit op onto `undo_*` and clears `redo_*`.
+task push_undo_op(buf: TextBuffer, op: EditOp) -> TextBuffer:
+    imm empty_rk: LIST<NUMBER> = []
+    imm empty_rp: LIST<NUMBER> = []
+    imm empty_rt: LIST<TEXT> = []
+    imm empty_rr: LIST<NUMBER> = []
+    imm empty_rc: LIST<NUMBER> = []
+    return TextBuffer(
+        original: buf.original,
+        add_buf: buf.add_buf,
+        piece_src: buf.piece_src,
+        piece_start: buf.piece_start,
+        piece_len: buf.piece_len,
+        path: buf.path,
+        dirty: buf.dirty,
+        undo_kind: push_num(buf.undo_kind, op.kind),
+        undo_pos: push_num(buf.undo_pos, op.pos),
+        undo_text: push_text(buf.undo_text, op.text),
+        undo_row: push_num(buf.undo_row, op.row),
+        undo_col: push_num(buf.undo_col, op.col),
+        redo_kind: empty_rk,
+        redo_pos: empty_rp,
+        redo_text: empty_rt,
+        redo_row: empty_rr,
+        redo_col: empty_rc,
+    )
+
+# Returns true if there is at least one operation available to undo.
+pub task buffer_can_undo(buf: TextBuffer) -> FLAG:
+    imm log = buf.undo_kind
+    return (count of log) > 0
+
+# Returns true if there is at least one operation available to redo.
+pub task buffer_can_redo(buf: TextBuffer) -> FLAG:
+    imm log = buf.redo_kind
+    return (count of log) > 0
+
+# Atomically writes buffer content to `<path>.tmp` and renames it over `<path>`.
+pub task buffer_save(buf: TextBuffer) -> TextBuffer:
+    if buf.path == "":
+        return buf
+    imm tmp_path: TEXT = f"{buf.path}.tmp"
+    imm payload: TEXT = buffer_to_text(buf)
+    write payload to tmp_path or:
+        return buf
+    imm ok = fs_rename(tmp_path, buf.path)
+    if not ok.is_ok():
+        return buf
+    return TextBuffer(
+        original: buf.original,
+        add_buf: buf.add_buf,
+        piece_src: buf.piece_src,
+        piece_start: buf.piece_start,
+        piece_len: buf.piece_len,
+        path: buf.path,
+        dirty: false,
+        undo_kind: buf.undo_kind,
+        undo_pos: buf.undo_pos,
+        undo_text: buf.undo_text,
+        undo_row: buf.undo_row,
+        undo_col: buf.undo_col,
+        redo_kind: buf.redo_kind,
+        redo_pos: buf.redo_pos,
+        redo_text: buf.redo_text,
+        redo_row: buf.redo_row,
+        redo_col: buf.redo_col,
+    )
+
+# Inserts `text` at byte offset `pos`, records the operation for undo, and computes new cursor.
+task record_insert(buf: TextBuffer, pos: NUMBER, text: TEXT, row: NUMBER, col: NUMBER) -> EditResult:
+    imm op = EditOp(kind: OP_INSERT, pos: pos, text: text, row: row, col: col)
+    imm b1 = apply_piece_insert(buf, pos, text)
+    imm b2 = push_undo_op(b1, op)
+    imm full = buffer_to_text(b2)
+    imm new_pos = pos + text_len(text)
+    return EditResult(buf: b2, row: offset_to_row(full, new_pos), col: offset_to_col(full, new_pos))
+
+# Deletes `del_len` bytes at `pos`, records the deleted text for undo, and computes new cursor.
+task record_delete(buf: TextBuffer, pos: NUMBER, del_len: NUMBER, row: NUMBER, col: NUMBER) -> EditResult:
+    imm before = buffer_to_text(buf)
+    imm removed = text_slice(before, pos, pos + del_len)
+    if text_len(removed) <= 0:
+        return EditResult(buf: buf, row: row, col: col)
+    imm op = EditOp(kind: OP_DELETE, pos: pos, text: removed, row: row, col: col)
+    imm b1 = apply_piece_delete(buf, pos, text_len(removed))
+    imm b2 = push_undo_op(b1, op)
+    imm after = buffer_to_text(b2)
+    return EditResult(buf: b2, row: offset_to_row(after, pos), col: offset_to_col(after, pos))
+
+# Inserts `ch` at (`row`, `col`) and advances the cursor.
+pub task buffer_insert_char(buf: TextBuffer, row: NUMBER, col: NUMBER, ch: TEXT) -> EditResult:
+    if text_len(ch) <= 0:
+        return EditResult(buf: buf, row: row, col: col)
+    imm full = buffer_to_text(buf)
+    imm pos = row_col_to_offset(full, row, col)
+    return record_insert(buf, pos, ch, row, col)
+
+# Splits the current line at (`row`, `col`) by inserting '\n'.
+pub task buffer_insert_newline(buf: TextBuffer, row: NUMBER, col: NUMBER) -> EditResult:
+    imm full = buffer_to_text(buf)
+    imm pos = row_col_to_offset(full, row, col)
+    return record_insert(buf, pos, "\n", row, col)
+
+# Deletes one byte before (`row`, `col`), joining with the previous line when `col == 0`.
 pub task buffer_delete_char(buf: TextBuffer, row: NUMBER, col: NUMBER) -> EditResult:
-    imm total = buffer_line_count(buf)
-    imm r = clamp_num(row, 0, total - 1)
-    imm line = buffer_line_at(buf, r)
-    imm c = clamp_num(col, 0, text_len(line))
-    if c > 0:
-        imm left = text_slice(line, 0, c - 1)
-        imm right = text_slice(line, c, text_len(line))
-        imm updated: TEXT = f"{left}{right}"
-        imm new_lines = replace_line(buf.lines, r, updated)
-        imm next_buf = TextBuffer(lines: new_lines, path: buf.path, dirty: true)
-        return EditResult(buf: next_buf, row: r, col: c - 1)
-    if r > 0:
-        return join_with_next(buf, r - 1)
-    return EditResult(buf: buf, row: 0, col: 0)
+    imm full = buffer_to_text(buf)
+    imm pos = row_col_to_offset(full, row, col)
+    if pos <= 0:
+        return EditResult(buf: buf, row: 0, col: 0)
+    return record_delete(buf, pos - 1, 1, row, col)
 
-# Deletes one byte at (`row`, `col`), or joins the next line when at end of line.
+# Deletes one byte at (`row`, `col`), joining the next line when at EOL.
 pub task buffer_delete_forward(buf: TextBuffer, row: NUMBER, col: NUMBER) -> EditResult:
-    imm total = buffer_line_count(buf)
-    imm r = clamp_num(row, 0, total - 1)
-    imm line = buffer_line_at(buf, r)
-    imm n = text_len(line)
-    imm c = clamp_num(col, 0, n)
-    if c < n:
-        imm left = text_slice(line, 0, c)
-        imm right = text_slice(line, c + 1, n)
-        imm updated: TEXT = f"{left}{right}"
-        imm new_lines = replace_line(buf.lines, r, updated)
-        imm next_buf = TextBuffer(lines: new_lines, path: buf.path, dirty: true)
-        return EditResult(buf: next_buf, row: r, col: c)
-    if r < total - 1:
-        return join_with_next(buf, r)
-    return EditResult(buf: buf, row: r, col: c)
+    imm full = buffer_to_text(buf)
+    imm pos = row_col_to_offset(full, row, col)
+    if pos >= text_len(full):
+        return EditResult(buf: buf, row: row, col: col)
+    return record_delete(buf, pos, 1, row, col)
 
 # Deletes the line at `row`, preserving at least one empty line in the buffer.
 pub task buffer_delete_line(buf: TextBuffer, row: NUMBER) -> EditResult:
-    imm total = buffer_line_count(buf)
-    imm r = clamp_num(row, 0, total - 1)
-    if total <= 1:
-        mut empty_lines: LIST<TEXT> = []
-        add "" to empty_lines
-        imm next_buf = TextBuffer(lines: empty_lines, path: buf.path, dirty: true)
-        return EditResult(buf: next_buf, row: 0, col: 0)
-    imm lines = buf.lines
-    mut out: LIST<TEXT> = []
-    mut idx: NUMBER = 0
-    for line in lines:
-        if not num_eq(idx, r):
-            add line to out
-        idx += 1
-    mut next_row: NUMBER = r
-    if next_row >= total - 1:
-        next_row = total - 2
-    imm next_buf = TextBuffer(lines: out, path: buf.path, dirty: true)
-    return EditResult(buf: next_buf, row: next_row, col: 0)
+    imm full = buffer_to_text(buf)
+    imm total_len = text_len(full)
+    imm total_rows = buffer_line_count(buf)
+    imm r = clamp_num(row, 0, total_rows - 1)
+    if total_rows <= 1:
+        if total_len <= 0:
+            return EditResult(buf: buf, row: 0, col: 0)
+        return record_delete(buf, 0, total_len, r, 0)
+    imm start_off = row_col_to_offset(full, r, 0)
+    imm line_len = buffer_line_len(buf, r)
+    if r < total_rows - 1:
+        return record_delete(buf, start_off, line_len + 1, r, 0)
+    return record_delete(buf, start_off - 1, line_len + 1, r, 0)
+
+# Applies the inverse of an edit op to the Piece Table.
+task apply_undo_op(buf: TextBuffer, kind: NUMBER, pos: NUMBER, txt: TEXT) -> TextBuffer:
+    if num_eq(kind, OP_INSERT):
+        return apply_piece_delete(buf, pos, text_len(txt))
+    return apply_piece_insert(buf, pos, txt)
+
+# Applies an edit op forward to the Piece Table.
+task apply_redo_op(buf: TextBuffer, kind: NUMBER, pos: NUMBER, txt: TEXT) -> TextBuffer:
+    if num_eq(kind, OP_INSERT):
+        return apply_piece_insert(buf, pos, txt)
+    return apply_piece_delete(buf, pos, text_len(txt))
+
+# Reverts the most recent edit operation from `undo_*` and pushes it onto `redo_*`.
+pub task buffer_undo(buf: TextBuffer, row: NUMBER, col: NUMBER) -> EditResult:
+    if not buffer_can_undo(buf):
+        return EditResult(buf: buf, row: row, col: col)
+    imm u_kind = buf.undo_kind
+    imm last = (count of u_kind) - 1
+    imm kind = num_at(u_kind, last)
+    imm pos = num_at(buf.undo_pos, last)
+    imm txt = text_at(buf.undo_text, last)
+    imm op_row = num_at(buf.undo_row, last)
+    imm op_col = num_at(buf.undo_col, last)
+    imm reverted = apply_undo_op(buf, kind, pos, txt)
+    imm final_buf = TextBuffer(
+        original: reverted.original,
+        add_buf: reverted.add_buf,
+        piece_src: reverted.piece_src,
+        piece_start: reverted.piece_start,
+        piece_len: reverted.piece_len,
+        path: reverted.path,
+        dirty: true,
+        undo_kind: pop_num(buf.undo_kind),
+        undo_pos: pop_num(buf.undo_pos),
+        undo_text: pop_text(buf.undo_text),
+        undo_row: pop_num(buf.undo_row),
+        undo_col: pop_num(buf.undo_col),
+        redo_kind: push_num(buf.redo_kind, kind),
+        redo_pos: push_num(buf.redo_pos, pos),
+        redo_text: push_text(buf.redo_text, txt),
+        redo_row: push_num(buf.redo_row, op_row),
+        redo_col: push_num(buf.redo_col, op_col),
+    )
+    return EditResult(buf: final_buf, row: op_row, col: op_col)
+
+# Re-applies the most recently undone operation from `redo_*`.
+pub task buffer_redo(buf: TextBuffer, row: NUMBER, col: NUMBER) -> EditResult:
+    if not buffer_can_redo(buf):
+        return EditResult(buf: buf, row: row, col: col)
+    imm r_kind = buf.redo_kind
+    imm last = (count of r_kind) - 1
+    imm kind = num_at(r_kind, last)
+    imm pos = num_at(buf.redo_pos, last)
+    imm txt = text_at(buf.redo_text, last)
+    imm op_row = num_at(buf.redo_row, last)
+    imm op_col = num_at(buf.redo_col, last)
+    imm reapplied = apply_redo_op(buf, kind, pos, txt)
+    imm next_pos: NUMBER = if num_eq(kind, OP_INSERT) then pos + text_len(txt) else pos
+    imm final_buf = TextBuffer(
+        original: reapplied.original,
+        add_buf: reapplied.add_buf,
+        piece_src: reapplied.piece_src,
+        piece_start: reapplied.piece_start,
+        piece_len: reapplied.piece_len,
+        path: reapplied.path,
+        dirty: true,
+        undo_kind: push_num(buf.undo_kind, kind),
+        undo_pos: push_num(buf.undo_pos, pos),
+        undo_text: push_text(buf.undo_text, txt),
+        undo_row: push_num(buf.undo_row, op_row),
+        undo_col: push_num(buf.undo_col, op_col),
+        redo_kind: pop_num(buf.redo_kind),
+        redo_pos: pop_num(buf.redo_pos),
+        redo_text: pop_text(buf.redo_text),
+        redo_row: pop_num(buf.redo_row),
+        redo_col: pop_num(buf.redo_col),
+    )
+    imm full = buffer_to_text(final_buf)
+    return EditResult(buf: final_buf, row: offset_to_row(full, next_pos), col: offset_to_col(full, next_pos))
 
 # Finds the first occurrence of `query` in `haystack` starting at or after `start_col`.
 # Returns -1 if not found.
@@ -283,13 +702,14 @@ pub task find_in_line(haystack: TEXT, query: TEXT, start_col: NUMBER) -> NUMBER:
 pub task buffer_find_forward(buf: TextBuffer, query: TEXT, start_row: NUMBER, start_col: NUMBER) -> SearchHit:
     if query == "":
         return SearchHit(found: false, row: start_row, col: start_col)
-    imm total = buffer_line_count(buf)
+    imm lines = split_lines(buffer_to_text(buf))
+    imm total = count of lines
     mut r: NUMBER = clamp_num(start_row, 0, total - 1)
     mut col: NUMBER = start_col
     mut checked: NUMBER = 0
     while checked < total:
-        imm line = buffer_line_at(buf, r)
-        imm hit_col = find_in_line(line, query, col)
+        imm cur_line = text_at(lines, r)
+        imm hit_col = find_in_line(cur_line, query, col)
         if hit_col >= 0:
             return SearchHit(found: true, row: r, col: hit_col)
         r += 1

@@ -33,6 +33,8 @@ pub enum KeyKind:
     CtrlQ
     CtrlG
     CtrlF
+    CtrlZ
+    CtrlY
     CtrlC
     Eof
 
@@ -178,6 +180,8 @@ pub task term_read_key() -> KeyEvent:
         13 -> return KeyEvent(kind: KeyKind.Enter, code: 13, ch: "")
         17 -> return KeyEvent(kind: KeyKind.CtrlQ, code: 17, ch: "")
         19 -> return KeyEvent(kind: KeyKind.CtrlS, code: 19, ch: "")
+        25 -> return KeyEvent(kind: KeyKind.CtrlY, code: 25, ch: "")
+        26 -> return KeyEvent(kind: KeyKind.CtrlZ, code: 26, ch: "")
         27 -> return parse_escape_seq()
         127 -> return KeyEvent(kind: KeyKind.Backspace, code: 127, ch: "")
         _ -> return decode_printable_or_none(b)
