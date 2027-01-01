@@ -427,6 +427,27 @@ task split_lines(text: TEXT) -> LIST<TEXT>:
     add text_slice(text, line_start, n) to out
     return out
 
+# Builds a flat line-start byte-offset table for O(1) line indexing.
+pub task buffer_line_offsets(buf: TextBuffer) -> LIST<NUMBER>:
+    imm full = buffer_to_text(buf)
+    imm n = text_len(full)
+    mut offs: LIST<NUMBER> = []
+    add 0 to offs
+    mut i: NUMBER = 0
+    while i < n:
+        if text_slice(full, i, i + 1) == "\n":
+            add i + 1 to offs
+        i += 1
+    return offs
+
+# Returns the byte start offset of 0-based `row` from an offset index.
+pub task buffer_offset_for_row(offsets: LIST<NUMBER>, row: NUMBER) -> NUMBER:
+    imm n = count of offsets
+    if n <= 0:
+        return 0
+    imm r = clamp_num(row, 0, n - 1)
+    return num_at(offsets, r)
+
 # Returns the total number of lines (always >= 1).
 pub task buffer_line_count(buf: TextBuffer) -> NUMBER:
     imm full = buffer_to_text(buf)
