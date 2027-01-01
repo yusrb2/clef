@@ -165,6 +165,25 @@ pub task qf_step(qf: QuickfixList, delta: NUMBER) -> QuickfixList:
         sel = 0
     return QuickfixList(open: qf.open, selected: sel, files: qf.files, lines: qf.lines, cols: qf.cols, msgs: qf.msgs)
 
+# Returns diagnostic message on 1-based `line_no`, or "" if none.
+pub task qf_msg_for_line(qf: QuickfixList, line_no: NUMBER) -> TEXT:
+    imm n = qf_count(qf)
+    mut i: NUMBER = 0
+    while i < n:
+        if qf_eq(qf_num_at(qf.lines, i), line_no):
+            return qf_text_at(qf.msgs, i)
+        i += 1
+    return ""
+
+# Returns "E" (red) or "W" (yellow) if a diagnostic exists on 1-based `line_no`, else "".
+pub task qf_marker_for_line(qf: QuickfixList, line_no: NUMBER) -> TEXT:
+    imm msg = qf_msg_for_line(qf, line_no)
+    if msg == "":
+        return ""
+    if msg starts with "[W" or msg starts with "warning":
+        return "W"
+    return "E"
+
 # Closes the quickfix panel.
 pub task qf_close(qf: QuickfixList) -> QuickfixList:
     return QuickfixList(open: false, selected: qf.selected, files: qf.files, lines: qf.lines, cols: qf.cols, msgs: qf.msgs)
