@@ -29,6 +29,8 @@ pub enum KeyKind:
     End
     PageUp
     PageDown
+    PrevTab
+    NextTab
     CtrlS
     CtrlQ
     CtrlG
@@ -124,6 +126,8 @@ task parse_escape_seq() -> KeyEvent:
     match b1:
         91 -> return parse_csi_seq()
         79 -> return parse_ss3_seq()
+        98 -> return KeyEvent(kind: KeyKind.PrevTab, code: 0, ch: "")
+        102 -> return KeyEvent(kind: KeyKind.NextTab, code: 0, ch: "")
         _ -> return KeyEvent(kind: KeyKind.Esc, code: 27, ch: "")
 
 # Parses an SS3 sequence after consuming ESC 'O'.
@@ -146,14 +150,40 @@ task parse_csi_seq() -> KeyEvent:
         68 -> return KeyEvent(kind: KeyKind.Left, code: 0, ch: "")
         72 -> return KeyEvent(kind: KeyKind.Home, code: 0, ch: "")
         70 -> return KeyEvent(kind: KeyKind.End, code: 0, ch: "")
-        49 -> return parse_tilde_key(KeyKind.Home)
+        49 -> return parse_csi_1()
         51 -> return parse_tilde_key(KeyKind.Delete)
         52 -> return parse_tilde_key(KeyKind.End)
-        53 -> return parse_tilde_key(KeyKind.PageUp)
-        54 -> return parse_tilde_key(KeyKind.PageDown)
+        53 -> return parse_csi_5_or_6(KeyKind.PageUp, KeyKind.PrevTab)
+        54 -> return parse_csi_5_or_6(KeyKind.PageDown, KeyKind.NextTab)
         55 -> return parse_tilde_key(KeyKind.Home)
         56 -> return parse_tilde_key(KeyKind.End)
         _ -> return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+
+# Parses CSI '1~' (Home) or '1;3C'/'1;3D' (Alt+Right/Alt+Left).
+task parse_csi_1() -> KeyEvent:
+    imm b3 = read_raw_byte()
+    if b3 == 126:
+        return KeyEvent(kind: KeyKind.Home, code: 0, ch: "")
+    if b3 == 59:
+        imm m = read_raw_byte()
+        imm dir = read_raw_byte()
+        if m == 51 and dir == 68:
+            return KeyEvent(kind: KeyKind.PrevTab, code: 0, ch: "")
+        if m == 51 and dir == 67:
+            return KeyEvent(kind: KeyKind.NextTab, code: 0, ch: "")
+    return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+
+# Parses CSI '5~'/'6~' (PageUp/PageDown) or '5;5~'/'6;5~' (Ctrl+PageUp/Ctrl+PageDown).
+task parse_csi_5_or_6(plain_kind: KeyKind, ctrl_kind: KeyKind) -> KeyEvent:
+    imm b3 = read_raw_byte()
+    if b3 == 126:
+        return KeyEvent(kind: plain_kind, code: 0, ch: "")
+    if b3 == 59:
+        imm m = read_raw_byte()
+        imm tail = read_raw_byte()
+        if m == 53 and tail == 126:
+            return KeyEvent(kind: ctrl_kind, code: 0, ch: "")
+    return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
 
 # Consumes trailing '~' for VT/xterm extended navigation keys.
 task parse_tilde_key(kind: KeyKind) -> KeyEvent:

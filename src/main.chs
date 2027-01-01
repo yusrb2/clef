@@ -1,4 +1,4 @@
-# src/main.chs — Entry point, CLI argument handling, raw-mode defer guard, and main editor loop.
+# src/main.chs — Entry point, multi-file CLI args, raw-mode defer guard, and main editor loop.
 
 import "./view.chs" as view
 
@@ -18,12 +18,14 @@ task run_editor(initial: view.EditorState):
 
 # Enters raw mode with deterministic `defer view.close_terminal(guard)` cleanup.
 task main():
-    arg 1 or "" = file_path
+    mut file_paths: LIST<TEXT> = []
+    for a in args:
+        add a to file_paths
     imm guard = view.open_terminal()
     defer view.close_terminal(guard)
     if not guard.active:
         stop "clef requires an interactive POSIX terminal (TTY)."
-    imm initial = view.open_initial_state(file_path)
+    imm initial = view.open_initial_files(file_paths)
     run_editor(initial)
 
 main()

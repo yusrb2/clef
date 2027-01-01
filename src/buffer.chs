@@ -193,6 +193,31 @@ pub task buffer_empty() -> TextBuffer:
 pub task buffer_new_named(path: TEXT) -> TextBuffer:
     return buffer_from_original("", path)
 
+# Restores a TextBuffer from serialized text, path, and dirty state (used when switching tabs).
+pub task buffer_restore(content: TEXT, path: TEXT, is_dirty: FLAG) -> TextBuffer:
+    imm base = buffer_from_original(content, path)
+    if not is_dirty:
+        return base
+    return TextBuffer(
+        original: base.original,
+        add_buf: base.add_buf,
+        piece_src: base.piece_src,
+        piece_start: base.piece_start,
+        piece_len: base.piece_len,
+        path: base.path,
+        dirty: true,
+        undo_kind: base.undo_kind,
+        undo_pos: base.undo_pos,
+        undo_text: base.undo_text,
+        undo_row: base.undo_row,
+        undo_col: base.undo_col,
+        redo_kind: base.redo_kind,
+        redo_pos: base.redo_pos,
+        redo_text: base.redo_text,
+        redo_row: base.redo_row,
+        redo_col: base.redo_col,
+    )
+
 # Returns a copy of `buf` with an updated file path (preserves pieces and history).
 pub task buffer_with_path(buf: TextBuffer, new_path: TEXT) -> TextBuffer:
     return TextBuffer(

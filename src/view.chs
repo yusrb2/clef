@@ -4,6 +4,7 @@ import "./term.chs" as term
 import "./buffer.chs" as buffer
 import "./syntax.chs" as syntax
 import "./edit_utils.chs" as eu
+import "./tabs.chs" as tabs
 
 # Interactive prompt mode shown in the status bar area.
 pub enum PromptMode:
@@ -12,9 +13,10 @@ pub enum PromptMode:
     Find
     SaveAs
 
-# Complete editor UI state (buffer, cursor, scroll offsets, prompt, and quit flag).
+# Complete editor UI state (buffer, cursor, scroll offsets, tabs, prompt, and quit flag).
 pub record EditorState:
     buf: buffer.TextBuffer
+    tabbar: tabs.TabBar
     row: NUMBER
     col: NUMBER
     row_offset: NUMBER
@@ -30,11 +32,17 @@ pub record EditorState:
 
 # Creates initial editor state for a loaded or empty buffer.
 pub task state_new(buf: buffer.TextBuffer, rows: NUMBER, cols: NUMBER) -> EditorState:
-    mut msg: TEXT = "Ctrl+S Save | Ctrl+Q Quit | Ctrl+Z/Y Undo/Redo | Ctrl+G Line | Ctrl+F Find"
+    imm tb = tabs.tabs_single(buf.path, buffer.buffer_to_text(buf))
+    return state_new_with_tabs(buf, tb, rows, cols)
+
+# Creates initial editor state with an explicit TabBar (supports multi-file CLI).
+pub task state_new_with_tabs(buf: buffer.TextBuffer, tb: tabs.TabBar, rows: NUMBER, cols: NUMBER) -> EditorState:
+    mut msg: TEXT = "Ctrl+S Save | Ctrl+Q Quit | Ctrl+Z/Y Undo/Redo | Ctrl+/ Comment | Ctrl+F Find"
     if buf.path != "" and buf.path does not exist:
         msg = f"New file: {buf.path}"
     return EditorState(
         buf: buf,
+        tabbar: tb,
         row: 0,
         col: 0,
         row_offset: 0,
@@ -48,6 +56,67 @@ pub task state_new(buf: buffer.TextBuffer, rows: NUMBER, cols: NUMBER) -> Editor
         prompt_input: "",
         last_query: "",
     )
+
+# Clones `st` with an updated `tabbar`.
+task with_tabs(st: EditorState, tb: tabs.TabBar) -> EditorState:
+    return EditorState(
+        buf: st.buf,
+        tabbar: tb,
+        row: st.row,
+        col: st.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: st.status_msg,
+        quit_warned: st.quit_warned,
+        should_quit: st.should_quit,
+        prompt_mode: st.prompt_mode,
+        prompt_input: st.prompt_input,
+        last_query: st.last_query,
+    )
+
+# Switches active buffer slot by `delta` (-1 previous, +1 next).
+task switch_tab(st: EditorState, delta: NUMBER) -> EditorState:
+    if not tabs.tabs_visible(st.tabbar):
+        return st
+    imm b = st.buf
+    imm saved_tb = tabs.tabs_store_active(
+        st.tabbar,
+        b.path,
+        buffer.buffer_to_text(b),
+        b.dirty,
+        st.row,
+        st.col,
+        st.row_offset,
+        st.col_offset,
+    )
+    imm target_idx = tabs.tabs_step_index(saved_tb, delta)
+    imm next_tb = tabs.tabs_set_active(saved_tb, target_idx)
+    imm next_path = tabs.tabs_text_at(next_tb.paths, target_idx)
+    imm next_text = tabs.tabs_text_at(next_tb.texts, target_idx)
+    imm next_dirty = tabs.tabs_flag_at(next_tb.dirty, target_idx)
+    imm next_row = tabs.tabs_num_at(next_tb.rows, target_idx)
+    imm next_col = tabs.tabs_num_at(next_tb.cols, target_idx)
+    imm next_ro = tabs.tabs_num_at(next_tb.row_offs, target_idx)
+    imm next_co = tabs.tabs_num_at(next_tb.col_offs, target_idx)
+    imm next_buf = buffer.buffer_restore(next_text, next_path, next_dirty)
+    return scroll_to_cursor(EditorState(
+        buf: next_buf,
+        tabbar: next_tb,
+        row: next_row,
+        col: next_col,
+        row_offset: next_ro,
+        col_offset: next_co,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: tabs.tab_display_name(next_path),
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+    ))
 
 # Number of decimal digits needed to display `n` in the line-number gutter.
 task num_digits(n: NUMBER) -> NUMBER:
@@ -84,9 +153,10 @@ task make_spaces(n: NUMBER) -> TEXT:
         rem -= 1
     return out
 
-# Number of text viewport rows (reserves 1 row for the status bar).
+# Number of text viewport rows (reserves 1 row for status bar, plus 1 row for tabline when visible).
 task text_rows(st: EditorState) -> NUMBER:
-    mut r: NUMBER = st.rows - 1
+    imm tab_rows: NUMBER = if tabs.tabs_visible(st.tabbar) then 1 else 0
+    mut r: NUMBER = st.rows - 1 - tab_rows
     if r < 1:
         r = 1
     return r
@@ -116,6 +186,7 @@ pub task scroll_to_cursor(st: EditorState) -> EditorState:
         co = 0
     return EditorState(
         buf: st.buf,
+        tabbar: st.tabbar,
         row: st.row,
         col: st.col,
         row_offset: ro,
@@ -165,8 +236,20 @@ pub task render_frame(st: EditorState) -> TEXT:
         vcols = 1
 
     imm b = st.buf
+    imm synced_tb = tabs.tabs_store_active(
+        st.tabbar,
+        b.path,
+        buffer.buffer_to_text(b),
+        b.dirty,
+        st.row,
+        st.col,
+        st.row_offset,
+        st.col_offset,
+    )
+    imm tab_hdr = tabs.render_tabline(synced_tb, st.cols)
+    imm top_offset: NUMBER = if tabs.tabs_visible(synced_tb) then 2 else 1
     imm use_hl = syntax.is_chs_file(b.path)
-    mut frame: TEXT = "\x1b[?25l\x1b[H"
+    mut frame: TEXT = f"\x1b[?25l\x1b[H{tab_hdr}"
     mut y: NUMBER = 0
     while y < vrows:
         imm file_row = st.row_offset + y
@@ -181,7 +264,7 @@ pub task render_frame(st: EditorState) -> TEXT:
         y += 1
 
     imm bar = render_status_bar(st)
-    imm cur_r: NUMBER = (st.row - st.row_offset) + 1
+    imm cur_r: NUMBER = (st.row - st.row_offset) + top_offset
     imm cur_c: NUMBER = gw + (st.col - st.col_offset) + 1
     frame = f"{frame}{bar}\x1b[K\x1b[{cur_r};{cur_c}H\x1b[?25h"
     return frame
@@ -190,6 +273,7 @@ pub task render_frame(st: EditorState) -> TEXT:
 task apply_edit(st: EditorState, res: buffer.EditResult, msg: TEXT) -> EditorState:
     return scroll_to_cursor(EditorState(
         buf: res.buf,
+        tabbar: st.tabbar,
         row: res.row,
         col: res.col,
         row_offset: st.row_offset,
@@ -212,6 +296,7 @@ task move_cursor(st: EditorState, new_row: NUMBER, new_col: NUMBER) -> EditorSta
     imm c = buffer.clamp_num(new_col, 0, line_len)
     return scroll_to_cursor(EditorState(
         buf: st.buf,
+        tabbar: st.tabbar,
         row: r,
         col: c,
         row_offset: st.row_offset,
@@ -232,6 +317,7 @@ task handle_save(st: EditorState) -> EditorState:
     if b.path == "":
         return EditorState(
             buf: st.buf,
+            tabbar: st.tabbar,
             row: st.row,
             col: st.col,
             row_offset: st.row_offset,
@@ -249,6 +335,7 @@ task handle_save(st: EditorState) -> EditorState:
     imm msg: TEXT = if saved.dirty then "Save failed!" else f"Saved {saved.path}"
     return EditorState(
         buf: saved,
+        tabbar: st.tabbar,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -269,6 +356,7 @@ task handle_quit(st: EditorState) -> EditorState:
     if b.dirty and not st.quit_warned:
         return EditorState(
             buf: st.buf,
+            tabbar: st.tabbar,
             row: st.row,
             col: st.col,
             row_offset: st.row_offset,
@@ -284,6 +372,7 @@ task handle_quit(st: EditorState) -> EditorState:
         )
     return EditorState(
         buf: st.buf,
+        tabbar: st.tabbar,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -302,6 +391,7 @@ task handle_quit(st: EditorState) -> EditorState:
 task enter_prompt(st: EditorState, mode: PromptMode, initial: TEXT) -> EditorState:
     return EditorState(
         buf: st.buf,
+        tabbar: st.tabbar,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -320,6 +410,7 @@ task enter_prompt(st: EditorState, mode: PromptMode, initial: TEXT) -> EditorSta
 task cancel_prompt(st: EditorState) -> EditorState:
     return EditorState(
         buf: st.buf,
+        tabbar: st.tabbar,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -348,6 +439,7 @@ task submit_goto_line(st: EditorState) -> EditorState:
     to number raw_in = target_ln or:
         return EditorState(
             buf: st.buf,
+            tabbar: st.tabbar,
             row: st.row,
             col: st.col,
             row_offset: st.row_offset,
@@ -365,6 +457,7 @@ task submit_goto_line(st: EditorState) -> EditorState:
     imm dest = buffer.clamp_num(target_ln - 1, 0, total - 1)
     return scroll_to_cursor(EditorState(
         buf: st.buf,
+        tabbar: st.tabbar,
         row: dest,
         col: 0,
         row_offset: st.row_offset,
@@ -388,6 +481,7 @@ task submit_find(st: EditorState) -> EditorState:
     if not hit.found:
         return EditorState(
             buf: st.buf,
+            tabbar: st.tabbar,
             row: st.row,
             col: st.col,
             row_offset: st.row_offset,
@@ -403,6 +497,7 @@ task submit_find(st: EditorState) -> EditorState:
         )
     return scroll_to_cursor(EditorState(
         buf: st.buf,
+        tabbar: st.tabbar,
         row: hit.row,
         col: hit.col,
         row_offset: st.row_offset,
@@ -427,6 +522,7 @@ task submit_save_as(st: EditorState) -> EditorState:
     imm msg: TEXT = if saved.dirty then "Save failed!" else f"Saved {saved.path}"
     return EditorState(
         buf: saved,
+        tabbar: st.tabbar,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -457,6 +553,7 @@ task prompt_backspace(st: EditorState) -> EditorState:
     imm next_in: TEXT = if n > 0 then buffer.text_slice(st.prompt_input, 0, n - 1) else ""
     return EditorState(
         buf: st.buf,
+        tabbar: st.tabbar,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -476,6 +573,7 @@ task prompt_append(st: EditorState, ch: TEXT) -> EditorState:
     imm next_in: TEXT = f"{st.prompt_input}{ch}"
     return EditorState(
         buf: st.buf,
+        tabbar: st.tabbar,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -495,6 +593,7 @@ pub task apply_resize(st: EditorState) -> EditorState:
     imm sz = term.term_size()
     return scroll_to_cursor(EditorState(
         buf: st.buf,
+        tabbar: st.tabbar,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -556,6 +655,8 @@ task handle_normal_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.End -> return move_cursor(st, st.row, buffer.buffer_line_len(st.buf, st.row))
         term.KeyKind.PageUp -> return move_cursor(st, st.row - vrows, st.col)
         term.KeyKind.PageDown -> return move_cursor(st, st.row + vrows, st.col)
+        term.KeyKind.PrevTab -> return switch_tab(st, -1)
+        term.KeyKind.NextTab -> return switch_tab(st, 1)
         term.KeyKind.Enter -> return handle_auto_indent_enter(st)
         term.KeyKind.Backspace -> return apply_edit(st, buffer.buffer_delete_char(st.buf, st.row, st.col), "")
         term.KeyKind.Delete -> return apply_edit(st, buffer.buffer_delete_forward(st.buf, st.row, st.col), "")
@@ -598,6 +699,23 @@ task handle_toggle_comment(st: EditorState) -> EditorState:
         return st
     imm next_col = eu.adjust_comment_col(cur_line, updated, st.col)
     return apply_edit(st, buffer.buffer_replace_line(b, st.row, updated, next_col), "")
+
+# Loads one or more paths into a TabBar and opens the first buffer.
+pub task open_initial_files(paths: LIST<TEXT>) -> EditorState:
+    imm sz = term.term_size()
+    if paths is empty:
+        return state_new(buffer.buffer_empty(), sz.rows, sz.cols)
+    imm first_path = tabs.tabs_text_at(paths, 0)
+    imm first_buf = buffer.buffer_load(first_path)
+    mut tb = tabs.tabs_single(first_buf.path, buffer.buffer_to_text(first_buf))
+    imm total = count of paths
+    mut i: NUMBER = 1
+    while i < total:
+        imm p = tabs.tabs_text_at(paths, i)
+        imm b = buffer.buffer_load(p)
+        tb = tabs.tabs_add(tb, b.path, buffer.buffer_to_text(b))
+        i += 1
+    return state_new_with_tabs(first_buf, tb, sz.rows, sz.cols)
 
 # Loads an optional path or initializes an empty buffer (keeps main.chs free of diamond imports).
 pub task open_initial_state(file_path: TEXT) -> EditorState:
