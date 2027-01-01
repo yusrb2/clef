@@ -35,6 +35,8 @@ pub enum KeyKind:
     CtrlQ
     CtrlG
     CtrlF
+    CtrlP
+    CmdPalette
     CtrlZ
     CtrlY
     CtrlSlash
@@ -128,6 +130,7 @@ task parse_escape_seq() -> KeyEvent:
         79 -> return parse_ss3_seq()
         98 -> return KeyEvent(kind: KeyKind.PrevTab, code: 0, ch: "")
         102 -> return KeyEvent(kind: KeyKind.NextTab, code: 0, ch: "")
+        112 -> return KeyEvent(kind: KeyKind.CmdPalette, code: 0, ch: "")
         _ -> return KeyEvent(kind: KeyKind.Esc, code: 27, ch: "")
 
 # Parses an SS3 sequence after consuming ESC 'O'.
@@ -209,6 +212,7 @@ pub task term_read_key() -> KeyEvent:
         9 -> return KeyEvent(kind: KeyKind.Tab, code: 9, ch: "")
         10 -> return KeyEvent(kind: KeyKind.Enter, code: 10, ch: "")
         13 -> return KeyEvent(kind: KeyKind.Enter, code: 13, ch: "")
+        16 -> return KeyEvent(kind: KeyKind.CtrlP, code: 16, ch: "")
         17 -> return KeyEvent(kind: KeyKind.CtrlQ, code: 17, ch: "")
         19 -> return KeyEvent(kind: KeyKind.CtrlS, code: 19, ch: "")
         25 -> return KeyEvent(kind: KeyKind.CtrlY, code: 25, ch: "")

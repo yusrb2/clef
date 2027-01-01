@@ -5,18 +5,28 @@ import "./buffer.chs" as buffer
 import "./syntax.chs" as syntax
 import "./edit_utils.chs" as eu
 import "./tabs.chs" as tabs
+import "./palette.chs" as pal
 
-# Interactive prompt mode shown in the status bar area.
+# Interactive prompt mode shown in the status bar area or floating palette overlay.
 pub enum PromptMode:
     None
     GotoLine
     Find
     SaveAs
+    PaletteFiles
+    PaletteCmds
+
+# Toggleable editor UI flags controlled from the Command Palette or config.
+pub record UiOpts:
+    show_gutter: FLAG
+    wrap_lines: FLAG
+    crlf_mode: FLAG
 
 # Complete editor UI state (buffer, cursor, scroll offsets, tabs, prompt, and quit flag).
 pub record EditorState:
     buf: buffer.TextBuffer
     tabbar: tabs.TabBar
+    opts: UiOpts
     row: NUMBER
     col: NUMBER
     row_offset: NUMBER
@@ -29,6 +39,12 @@ pub record EditorState:
     prompt_mode: PromptMode
     prompt_input: TEXT
     last_query: TEXT
+    pal_items: LIST<TEXT>
+    pal_sel: NUMBER
+
+# Default UI options (line numbers on, wrap off, LF line endings).
+task default_opts() -> UiOpts:
+    return UiOpts(show_gutter: true, wrap_lines: false, crlf_mode: false)
 
 # Creates initial editor state for a loaded or empty buffer.
 pub task state_new(buf: buffer.TextBuffer, rows: NUMBER, cols: NUMBER) -> EditorState:
@@ -37,12 +53,14 @@ pub task state_new(buf: buffer.TextBuffer, rows: NUMBER, cols: NUMBER) -> Editor
 
 # Creates initial editor state with an explicit TabBar (supports multi-file CLI).
 pub task state_new_with_tabs(buf: buffer.TextBuffer, tb: tabs.TabBar, rows: NUMBER, cols: NUMBER) -> EditorState:
-    mut msg: TEXT = "Ctrl+S Save | Ctrl+Q Quit | Ctrl+Z/Y Undo/Redo | Ctrl+/ Comment | Ctrl+F Find"
+    mut msg: TEXT = "Ctrl+S Save | Ctrl+Q Quit | Ctrl+P Files | Alt+P Cmds | Ctrl+F Find"
     if buf.path != "" and buf.path does not exist:
         msg = f"New file: {buf.path}"
+    imm empty_items: LIST<TEXT> = []
     return EditorState(
         buf: buf,
         tabbar: tb,
+        opts: default_opts(),
         row: 0,
         col: 0,
         row_offset: 0,
@@ -55,6 +73,8 @@ pub task state_new_with_tabs(buf: buffer.TextBuffer, tb: tabs.TabBar, rows: NUMB
         prompt_mode: PromptMode.None,
         prompt_input: "",
         last_query: "",
+        pal_items: empty_items,
+        pal_sel: 0,
     )
 
 # Clones `st` with an updated `tabbar`.
@@ -62,6 +82,7 @@ task with_tabs(st: EditorState, tb: tabs.TabBar) -> EditorState:
     return EditorState(
         buf: st.buf,
         tabbar: tb,
+        opts: st.opts,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -74,6 +95,8 @@ task with_tabs(st: EditorState, tb: tabs.TabBar) -> EditorState:
         prompt_mode: st.prompt_mode,
         prompt_input: st.prompt_input,
         last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
     )
 
 # Switches active buffer slot by `delta` (-1 previous, +1 next).
@@ -104,6 +127,7 @@ task switch_tab(st: EditorState, delta: NUMBER) -> EditorState:
     return scroll_to_cursor(EditorState(
         buf: next_buf,
         tabbar: next_tb,
+        opts: st.opts,
         row: next_row,
         col: next_col,
         row_offset: next_ro,
@@ -116,6 +140,8 @@ task switch_tab(st: EditorState, delta: NUMBER) -> EditorState:
         prompt_mode: PromptMode.None,
         prompt_input: "",
         last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
     ))
 
 # Number of decimal digits needed to display `n` in the line-number gutter.
@@ -187,6 +213,7 @@ pub task scroll_to_cursor(st: EditorState) -> EditorState:
     return EditorState(
         buf: st.buf,
         tabbar: st.tabbar,
+        opts: st.opts,
         row: st.row,
         col: st.col,
         row_offset: ro,
@@ -199,6 +226,8 @@ pub task scroll_to_cursor(st: EditorState) -> EditorState:
         prompt_mode: st.prompt_mode,
         prompt_input: st.prompt_input,
         last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
     )
 
 # Formats the single status bar line at the bottom of the screen.
@@ -214,6 +243,8 @@ task render_status_bar(st: EditorState) -> TEXT:
         PromptMode.GotoLine -> left = f" Go to line: {st.prompt_input}"
         PromptMode.Find -> left = f" Find: {st.prompt_input}"
         PromptMode.SaveAs -> left = f" Save as: {st.prompt_input}"
+        PromptMode.PaletteFiles -> left = f" Quick Open: {st.prompt_input}"
+        PromptMode.PaletteCmds -> left = f" Command: {st.prompt_input}"
         PromptMode.None -> left = f" {file_label}{dirty_mark}  |  {st.status_msg}"
     imm avail = st.cols - buffer.text_len(right)
     mut ltrim: TEXT = left
@@ -229,8 +260,9 @@ task render_status_bar(st: EditorState) -> TEXT:
 pub task render_frame(st: EditorState) -> TEXT:
     imm vrows = text_rows(st)
     imm total = buffer.buffer_line_count(st.buf)
-    imm gw = gutter_width(total)
-    imm digits = gw - 1
+    imm o = st.opts
+    imm gw: NUMBER = if o.show_gutter then gutter_width(total) else 0
+    imm digits: NUMBER = if o.show_gutter then gw - 1 else 0
     mut vcols: NUMBER = st.cols - gw
     if vcols < 1:
         vcols = 1
@@ -253,27 +285,57 @@ pub task render_frame(st: EditorState) -> TEXT:
     mut y: NUMBER = 0
     while y < vrows:
         imm file_row = st.row_offset + y
-        if file_row < total:
-            imm line = buffer.buffer_line_at(st.buf, file_row)
-            imm visible = if use_hl then syntax.highlight_line_window(line, st.col_offset, st.col_offset + vcols) else buffer.text_slice(line, st.col_offset, st.col_offset + vcols)
-            imm num_str = pad_line_num(file_row + 1, digits)
-            frame = f"{frame}\x1b[90m{num_str} \x1b[0m{visible}\x1b[K\r\n"
-        else:
-            imm tilde_pad = make_spaces(digits - 1)
-            frame = f"{frame}\x1b[90m{tilde_pad}~ \x1b[0m\x1b[K\r\n"
+        imm row_txt = format_viewport_row(st, file_row, total, digits, vcols, use_hl, o.show_gutter)
+        frame = f"{frame}{row_txt}"
         y += 1
 
     imm bar = render_status_bar(st)
     imm cur_r: NUMBER = (st.row - st.row_offset) + top_offset
     imm cur_c: NUMBER = gw + (st.col - st.col_offset) + 1
-    frame = f"{frame}{bar}\x1b[K\x1b[{cur_r};{cur_c}H\x1b[?25h"
+    imm overlay = render_active_palette(st)
+    frame = f"{frame}{bar}\x1b[K{overlay}\x1b[{cur_r};{cur_c}H\x1b[?25h"
     return frame
+
+# Formats a single viewport row (with optional gutter and .chs syntax highlighting).
+task format_viewport_row(
+    st: EditorState,
+    file_row: NUMBER,
+    total: NUMBER,
+    digits: NUMBER,
+    vcols: NUMBER,
+    use_hl: FLAG,
+    show_gutter: FLAG,
+) -> TEXT:
+    if file_row < total:
+        imm line = buffer.buffer_line_at(st.buf, file_row)
+        imm visible = if use_hl then syntax.highlight_line_window(line, st.col_offset, st.col_offset + vcols) else buffer.text_slice(line, st.col_offset, st.col_offset + vcols)
+        if show_gutter:
+            imm num_str = pad_line_num(file_row + 1, digits)
+            return f"\x1b[90m{num_str} \x1b[0m{visible}\x1b[K\r\n"
+        return f"{visible}\x1b[K\r\n"
+    if show_gutter:
+        imm tilde_pad = make_spaces(digits - 1)
+        return f"\x1b[90m{tilde_pad}~ \x1b[0m\x1b[K\r\n"
+    return "\x1b[90m~\x1b[0m\x1b[K\r\n"
+
+# Renders the floating command palette overlay near the top row when active.
+task render_active_palette(st: EditorState) -> TEXT:
+    if st.prompt_mode == PromptMode.PaletteFiles:
+        imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
+        imm body = pal.render_palette_overlay(pal.PaletteMode.Files, st.prompt_input, filtered, st.pal_sel, st.cols)
+        return f"\x1b[1;1H{body}"
+    if st.prompt_mode == PromptMode.PaletteCmds:
+        imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
+        imm body = pal.render_palette_overlay(pal.PaletteMode.Commands, st.prompt_input, filtered, st.pal_sel, st.cols)
+        return f"\x1b[1;1H{body}"
+    return ""
 
 # Helper to update editor state with a buffer edit result.
 task apply_edit(st: EditorState, res: buffer.EditResult, msg: TEXT) -> EditorState:
     return scroll_to_cursor(EditorState(
         buf: res.buf,
         tabbar: st.tabbar,
+        opts: st.opts,
         row: res.row,
         col: res.col,
         row_offset: st.row_offset,
@@ -286,6 +348,8 @@ task apply_edit(st: EditorState, res: buffer.EditResult, msg: TEXT) -> EditorSta
         prompt_mode: PromptMode.None,
         prompt_input: "",
         last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
     ))
 
 # Moves the cursor to (`new_row`, `new_col`), clamped to valid buffer bounds.
@@ -297,6 +361,7 @@ task move_cursor(st: EditorState, new_row: NUMBER, new_col: NUMBER) -> EditorSta
     return scroll_to_cursor(EditorState(
         buf: st.buf,
         tabbar: st.tabbar,
+        opts: st.opts,
         row: r,
         col: c,
         row_offset: st.row_offset,
@@ -309,6 +374,8 @@ task move_cursor(st: EditorState, new_row: NUMBER, new_col: NUMBER) -> EditorSta
         prompt_mode: st.prompt_mode,
         prompt_input: st.prompt_input,
         last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
     ))
 
 # Handles Ctrl+S atomic save (prompts for filename if buffer is untitled).
@@ -318,6 +385,7 @@ task handle_save(st: EditorState) -> EditorState:
         return EditorState(
             buf: st.buf,
             tabbar: st.tabbar,
+        opts: st.opts,
             row: st.row,
             col: st.col,
             row_offset: st.row_offset,
@@ -330,12 +398,15 @@ task handle_save(st: EditorState) -> EditorState:
             prompt_mode: PromptMode.SaveAs,
             prompt_input: "",
             last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
         )
     imm saved = buffer.buffer_save(st.buf)
     imm msg: TEXT = if saved.dirty then "Save failed!" else f"Saved {saved.path}"
     return EditorState(
         buf: saved,
         tabbar: st.tabbar,
+        opts: st.opts,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -348,6 +419,8 @@ task handle_save(st: EditorState) -> EditorState:
         prompt_mode: PromptMode.None,
         prompt_input: "",
         last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
     )
 
 # Handles Ctrl+Q with one-time confirmation if buffer has unsaved changes.
@@ -357,6 +430,7 @@ task handle_quit(st: EditorState) -> EditorState:
         return EditorState(
             buf: st.buf,
             tabbar: st.tabbar,
+        opts: st.opts,
             row: st.row,
             col: st.col,
             row_offset: st.row_offset,
@@ -369,10 +443,13 @@ task handle_quit(st: EditorState) -> EditorState:
             prompt_mode: PromptMode.None,
             prompt_input: "",
             last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
         )
     return EditorState(
         buf: st.buf,
         tabbar: st.tabbar,
+        opts: st.opts,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -385,6 +462,8 @@ task handle_quit(st: EditorState) -> EditorState:
         prompt_mode: PromptMode.None,
         prompt_input: "",
         last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
     )
 
 # Enters a status-bar prompt mode (GotoLine or Find).
@@ -392,6 +471,7 @@ task enter_prompt(st: EditorState, mode: PromptMode, initial: TEXT) -> EditorSta
     return EditorState(
         buf: st.buf,
         tabbar: st.tabbar,
+        opts: st.opts,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -404,6 +484,8 @@ task enter_prompt(st: EditorState, mode: PromptMode, initial: TEXT) -> EditorSta
         prompt_mode: mode,
         prompt_input: initial,
         last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
     )
 
 # Cancels the active prompt mode.
@@ -411,6 +493,7 @@ task cancel_prompt(st: EditorState) -> EditorState:
     return EditorState(
         buf: st.buf,
         tabbar: st.tabbar,
+        opts: st.opts,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -423,6 +506,8 @@ task cancel_prompt(st: EditorState) -> EditorState:
         prompt_mode: PromptMode.None,
         prompt_input: "",
         last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
     )
 
 # Executes the active prompt input on Enter.
@@ -431,7 +516,189 @@ task submit_prompt(st: EditorState) -> EditorState:
         PromptMode.GotoLine -> return submit_goto_line(st)
         PromptMode.Find -> return submit_find(st)
         PromptMode.SaveAs -> return submit_save_as(st)
+        PromptMode.PaletteFiles -> return submit_palette_file(st)
+        PromptMode.PaletteCmds -> return submit_palette_cmd(st)
         PromptMode.None -> return st
+
+# Opens the file selected in the Quick Switcher (adds a new tab or switches to existing).
+task submit_palette_file(st: EditorState) -> EditorState:
+    imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
+    imm chosen = pal.palette_item_at(filtered, st.pal_sel)
+    if chosen == "":
+        return cancel_prompt(st)
+    imm b = st.buf
+    imm saved_tb = tabs.tabs_store_active(
+        st.tabbar,
+        b.path,
+        buffer.buffer_to_text(b),
+        b.dirty,
+        st.row,
+        st.col,
+        st.row_offset,
+        st.col_offset,
+    )
+    imm loaded = buffer.buffer_load(chosen)
+    imm next_tb0 = tabs.tabs_add(saved_tb, loaded.path, buffer.buffer_to_text(loaded))
+    imm next_idx = tabs.tabs_count(next_tb0) - 1
+    imm next_tb = tabs.tabs_set_active(next_tb0, next_idx)
+    return EditorState(
+        buf: loaded,
+        tabbar: next_tb,
+        opts: st.opts,
+        row: 0,
+        col: 0,
+        row_offset: 0,
+        col_offset: 0,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: f"Opened {chosen}",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    )
+
+# Executes the selected internal Command Palette action.
+task submit_palette_cmd(st: EditorState) -> EditorState:
+    imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
+    imm chosen = pal.palette_item_at(filtered, st.pal_sel)
+    match chosen:
+        "Toggle Line Numbers" -> return toggle_gutter_cmd(st)
+        "Toggle Wrap" -> return toggle_wrap_cmd(st)
+        "Switch Line Ending LF/CRLF" -> return toggle_crlf_cmd(st)
+        "Reload File" -> return reload_file_cmd(st)
+        _ -> return cancel_prompt(st)
+
+task toggle_gutter_cmd(st: EditorState) -> EditorState:
+    imm o = st.opts
+    imm next_opts = UiOpts(show_gutter: not o.show_gutter, wrap_lines: o.wrap_lines, crlf_mode: o.crlf_mode)
+    imm msg: TEXT = if next_opts.show_gutter then "Line numbers ON" else "Line numbers OFF"
+    return with_opts_and_close(st, next_opts, msg)
+
+task toggle_wrap_cmd(st: EditorState) -> EditorState:
+    imm o = st.opts
+    imm next_opts = UiOpts(show_gutter: o.show_gutter, wrap_lines: not o.wrap_lines, crlf_mode: o.crlf_mode)
+    imm msg: TEXT = if next_opts.wrap_lines then "Wrap ON" else "Wrap OFF"
+    return with_opts_and_close(st, next_opts, msg)
+
+task toggle_crlf_cmd(st: EditorState) -> EditorState:
+    imm o = st.opts
+    imm next_opts = UiOpts(show_gutter: o.show_gutter, wrap_lines: o.wrap_lines, crlf_mode: not o.crlf_mode)
+    imm msg: TEXT = if next_opts.crlf_mode then "Line ending: CRLF" else "Line ending: LF"
+    return with_opts_and_close(st, next_opts, msg)
+
+task reload_file_cmd(st: EditorState) -> EditorState:
+    imm b = st.buf
+    if b.path == "":
+        return cancel_prompt(st)
+    imm reloaded = buffer.buffer_load(b.path)
+    return scroll_to_cursor(EditorState(
+        buf: reloaded,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        row: st.row,
+        col: st.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: f"Reloaded {b.path}",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    ))
+
+# Helper to apply updated UiOpts and close the palette overlay.
+task with_opts_and_close(st: EditorState, next_opts: UiOpts, msg: TEXT) -> EditorState:
+    return EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: next_opts,
+        row: st.row,
+        col: st.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: msg,
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    )
+
+# Loads item candidates for the requested palette mode.
+task load_palette_items(mode: PromptMode) -> LIST<TEXT>:
+    if mode == PromptMode.PaletteCmds:
+        return pal.palette_commands()
+    return pal.scan_project_files()
+
+# Opens the file Quick Switcher (Ctrl+P) or internal Command Palette (Alt+P / Ctrl+Shift+P).
+task open_palette(st: EditorState, mode: PromptMode) -> EditorState:
+    imm items = load_palette_items(mode)
+    return EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        row: st.row,
+        col: st.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: "",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: mode,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: items,
+        pal_sel: 0,
+    )
+
+# Moves selection cursor inside the active palette overlay.
+task move_palette_sel(st: EditorState, delta: NUMBER) -> EditorState:
+    imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
+    imm total = count of filtered
+    mut max_shown: NUMBER = total
+    if max_shown > 6:
+        max_shown = 6
+    if max_shown <= 0:
+        return st
+    mut next_sel: NUMBER = st.pal_sel + delta
+    if next_sel < 0:
+        next_sel = max_shown - 1
+    if next_sel >= max_shown:
+        next_sel = 0
+    return EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        row: st.row,
+        col: st.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: st.status_msg,
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: st.prompt_mode,
+        prompt_input: st.prompt_input,
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: next_sel,
+    )
 
 # Parses a 1-based line number from prompt input and jumps to it.
 task submit_goto_line(st: EditorState) -> EditorState:
@@ -440,6 +707,7 @@ task submit_goto_line(st: EditorState) -> EditorState:
         return EditorState(
             buf: st.buf,
             tabbar: st.tabbar,
+        opts: st.opts,
             row: st.row,
             col: st.col,
             row_offset: st.row_offset,
@@ -452,12 +720,15 @@ task submit_goto_line(st: EditorState) -> EditorState:
             prompt_mode: PromptMode.None,
             prompt_input: "",
             last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
         )
     imm total = buffer.buffer_line_count(st.buf)
     imm dest = buffer.clamp_num(target_ln - 1, 0, total - 1)
     return scroll_to_cursor(EditorState(
         buf: st.buf,
         tabbar: st.tabbar,
+        opts: st.opts,
         row: dest,
         col: 0,
         row_offset: st.row_offset,
@@ -470,6 +741,8 @@ task submit_goto_line(st: EditorState) -> EditorState:
         prompt_mode: PromptMode.None,
         prompt_input: "",
         last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
     ))
 
 # Performs a forward wrap-around substring search for the prompt query.
@@ -482,6 +755,7 @@ task submit_find(st: EditorState) -> EditorState:
         return EditorState(
             buf: st.buf,
             tabbar: st.tabbar,
+        opts: st.opts,
             row: st.row,
             col: st.col,
             row_offset: st.row_offset,
@@ -494,10 +768,13 @@ task submit_find(st: EditorState) -> EditorState:
             prompt_mode: PromptMode.None,
             prompt_input: "",
             last_query: q,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
         )
     return scroll_to_cursor(EditorState(
         buf: st.buf,
         tabbar: st.tabbar,
+        opts: st.opts,
         row: hit.row,
         col: hit.col,
         row_offset: st.row_offset,
@@ -510,6 +787,8 @@ task submit_find(st: EditorState) -> EditorState:
         prompt_mode: PromptMode.None,
         prompt_input: "",
         last_query: q,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
     ))
 
 # Assigns a path to an untitled buffer and saves it atomically.
@@ -523,6 +802,7 @@ task submit_save_as(st: EditorState) -> EditorState:
     return EditorState(
         buf: saved,
         tabbar: st.tabbar,
+        opts: st.opts,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -535,14 +815,18 @@ task submit_save_as(st: EditorState) -> EditorState:
         prompt_mode: PromptMode.None,
         prompt_input: "",
         last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
     )
 
-# Handles key input when a status-bar prompt is active.
+# Handles key input when a status-bar prompt or palette overlay is active.
 task handle_prompt_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
     match ev.kind:
         term.KeyKind.Esc -> return cancel_prompt(st)
         term.KeyKind.CtrlC -> return cancel_prompt(st)
         term.KeyKind.Enter -> return submit_prompt(st)
+        term.KeyKind.Up -> return move_palette_sel(st, -1)
+        term.KeyKind.Down -> return move_palette_sel(st, 1)
         term.KeyKind.Backspace -> return prompt_backspace(st)
         term.KeyKind.Char -> return prompt_append(st, ev.ch)
         _ -> return st
@@ -554,6 +838,7 @@ task prompt_backspace(st: EditorState) -> EditorState:
     return EditorState(
         buf: st.buf,
         tabbar: st.tabbar,
+        opts: st.opts,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -566,6 +851,8 @@ task prompt_backspace(st: EditorState) -> EditorState:
         prompt_mode: st.prompt_mode,
         prompt_input: next_in,
         last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
     )
 
 # Appends a printable character to prompt input.
@@ -574,6 +861,7 @@ task prompt_append(st: EditorState, ch: TEXT) -> EditorState:
     return EditorState(
         buf: st.buf,
         tabbar: st.tabbar,
+        opts: st.opts,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -586,6 +874,8 @@ task prompt_append(st: EditorState, ch: TEXT) -> EditorState:
         prompt_mode: st.prompt_mode,
         prompt_input: next_in,
         last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
     )
 
 # Applies a terminal resize event to editor dimensions.
@@ -594,6 +884,7 @@ pub task apply_resize(st: EditorState) -> EditorState:
     return scroll_to_cursor(EditorState(
         buf: st.buf,
         tabbar: st.tabbar,
+        opts: st.opts,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -606,6 +897,8 @@ pub task apply_resize(st: EditorState) -> EditorState:
         prompt_mode: st.prompt_mode,
         prompt_input: st.prompt_input,
         last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: st.pal_sel,
     ))
 
 # Moves cursor horizontally by `delta`, wrapping across line boundaries cleanly.
@@ -644,6 +937,8 @@ task handle_normal_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.CtrlS -> return handle_save(st)
         term.KeyKind.CtrlG -> return enter_prompt(st, PromptMode.GotoLine, "")
         term.KeyKind.CtrlF -> return enter_prompt(st, PromptMode.Find, st.last_query)
+        term.KeyKind.CtrlP -> return open_palette(st, PromptMode.PaletteFiles)
+        term.KeyKind.CmdPalette -> return open_palette(st, PromptMode.PaletteCmds)
         term.KeyKind.CtrlZ -> return handle_undo(st)
         term.KeyKind.CtrlY -> return handle_redo(st)
         term.KeyKind.CtrlSlash -> return handle_toggle_comment(st)
