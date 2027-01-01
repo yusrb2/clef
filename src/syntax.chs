@@ -47,22 +47,6 @@ task is_ident_start_byte(b: NUMBER) -> FLAG:
 task is_ident_cont_byte(b: NUMBER) -> FLAG:
     return is_ident_start_byte(b) or is_digit_byte(b)
 
-# Returns true if single-byte string `ch` is an ASCII digit.
-task is_digit(ch: TEXT) -> FLAG:
-    if syn_len(ch) < 0.5:
-        return false
-    return is_digit_byte(byte_at(ch, 0))
-
-# Returns true if single-byte string `ch` can start an identifier.
-task is_ident_start(ch: TEXT) -> FLAG:
-    if syn_len(ch) < 0.5:
-        return false
-    return is_ident_start_byte(byte_at(ch, 0))
-
-# Returns true if single-byte string `ch` can continue an identifier.
-task is_ident_cont(ch: TEXT) -> FLAG:
-    return is_ident_start(ch) or is_digit(ch)
-
 # Returns true if `word` is a Chant keyword.
 pub task is_keyword(word: TEXT) -> FLAG:
     match word:
@@ -171,67 +155,71 @@ task emit_clipped(line: TEXT, t_start: NUMBER, t_end: NUMBER, kind: TokenKind, c
         return seg
     return f"{clr}{seg}\x1b[0m"
 
-# Finds the end index (exclusive) of a double-quoted string starting at `quote_idx`.
-task scan_string_end(line: TEXT, n: NUMBER, quote_idx: NUMBER) -> NUMBER:
+# Finds the end index (exclusive) of a double-quoted string starting at `quote_idx` (O(L), byte_at).
+task scan_string_end(sl: SLICE, n: NUMBER, quote_idx: NUMBER) -> NUMBER:
     mut i: NUMBER = quote_idx + 1
     while i < n:
-        imm ch = syn_slice(line, i, i + 1)
-        if ch == "\\" and i + 1 < n:
+        imm b = byte_at(sl, i)
+        if b > 91.5 and b < 92.5 and i + 1 < n:
             i += 2
             continue
-        if ch == "\"":
+        if b > 33.5 and b < 34.5:
             return i + 1
         i += 1
     return n
 
-# Finds the end index (exclusive) of a numeric literal starting at `start`.
-task scan_number_end(line: TEXT, n: NUMBER, start: NUMBER) -> NUMBER:
+# Finds the end index (exclusive) of a numeric literal starting at `start` (O(L), byte_at).
+task scan_number_end(sl: SLICE, n: NUMBER, start: NUMBER) -> NUMBER:
     mut i: NUMBER = start
     while i < n:
-        imm ch = syn_slice(line, i, i + 1)
-        if not is_digit(ch) and ch != ".":
+        imm b = byte_at(sl, i)
+        imm is_dot = b > 45.5 and b < 46.5
+        if not is_digit_byte(b) and not is_dot:
             return i
         i += 1
     return n
 
-# Finds the end index (exclusive) of an identifier starting at `start`.
-task scan_ident_end(line: TEXT, n: NUMBER, start: NUMBER) -> NUMBER:
+# Finds the end index (exclusive) of an identifier starting at `start` (O(L), byte_at).
+task scan_ident_end(sl: SLICE, n: NUMBER, start: NUMBER) -> NUMBER:
     mut i: NUMBER = start + 1
     while i < n:
-        imm ch = syn_slice(line, i, i + 1)
-        if not is_ident_cont(ch):
+        if not is_ident_cont_byte(byte_at(sl, i)):
             return i
         i += 1
     return n
 
 # Renders `line` with ANSI syntax colors, clipped strictly to viewport [col_start, col_end).
+# Fast O(visible_len) single-pass byte scanner (zero strlen inside loop).
 pub task highlight_line_window(line: TEXT, col_start: NUMBER, col_end: NUMBER) -> TEXT:
     imm n = syn_len(line)
+    imm sl = line[0..]
     mut out: TEXT = ""
     mut i: NUMBER = 0
     while i < n and i < col_end:
-        imm ch = syn_slice(line, i, i + 1)
-        imm next_ch = syn_slice(line, i + 1, i + 2)
-        if ch == "#":
+        imm b = byte_at(sl, i)
+        imm nb: NUMBER = if i + 1 < n then byte_at(sl, i + 1) else 0
+        if b > 34.5 and b < 35.5:
             imm seg = emit_clipped(line, i, n, TokenKind.Comment, col_start, col_end)
             out = f"{out}{seg}"
             return out
-        if ch == "\"" or ((ch == "f" or ch == "r") and next_ch == "\""):
-            imm q_idx = if ch == "\"" then i else i + 1
-            imm t_end = scan_string_end(line, n, q_idx)
+        imm is_quote = b > 33.5 and b < 34.5
+        imm is_fr = ((b > 101.5 and b < 102.5) or (b > 113.5 and b < 114.5)) and (nb > 33.5 and nb < 34.5)
+        if is_quote or is_fr:
+            imm q_idx = if is_quote then i else i + 1
+            imm t_end = scan_string_end(sl, n, q_idx)
             imm seg = emit_clipped(line, i, t_end, TokenKind.String, col_start, col_end)
             out = f"{out}{seg}"
             i = t_end
             continue
-        if is_digit(ch):
-            imm t_end = scan_number_end(line, n, i)
+        if is_digit_byte(b):
+            imm t_end = scan_number_end(sl, n, i)
             imm seg = emit_clipped(line, i, t_end, TokenKind.Number, col_start, col_end)
             out = f"{out}{seg}"
             i = t_end
             continue
-        if is_ident_start(ch):
-            imm t_end = scan_ident_end(line, n, i)
-            imm word = syn_slice(line, i, t_end)
+        if is_ident_start_byte(b):
+            imm t_end = scan_ident_end(sl, n, i)
+            imm word: TEXT = f"{sl[i..t_end]}"
             imm seg = emit_clipped(line, i, t_end, classify_ident(word), col_start, col_end)
             out = f"{out}{seg}"
             i = t_end
@@ -244,28 +232,31 @@ pub task highlight_line_window(line: TEXT, col_start: NUMBER, col_end: NUMBER) -
 # Returns non-whitespace token kind labels found in `line` (for unit testing).
 pub task tokenize_kinds(line: TEXT) -> LIST<TEXT>:
     imm n = syn_len(line)
+    imm sl = line[0..]
     mut out: LIST<TEXT> = []
     mut i: NUMBER = 0
     while i < n:
-        imm ch = syn_slice(line, i, i + 1)
-        imm next_ch = syn_slice(line, i + 1, i + 2)
-        if ch == "#":
+        imm b = byte_at(sl, i)
+        imm nb: NUMBER = if i + 1 < n then byte_at(sl, i + 1) else 0
+        if b > 34.5 and b < 35.5:
             add kind_label(TokenKind.Comment) to out
             return out
-        if ch == "\"" or ((ch == "f" or ch == "r") and next_ch == "\""):
-            imm q_idx = if ch == "\"" then i else i + 1
-            imm t_end = scan_string_end(line, n, q_idx)
+        imm is_quote = b > 33.5 and b < 34.5
+        imm is_fr = ((b > 101.5 and b < 102.5) or (b > 113.5 and b < 114.5)) and (nb > 33.5 and nb < 34.5)
+        if is_quote or is_fr:
+            imm q_idx = if is_quote then i else i + 1
+            imm t_end = scan_string_end(sl, n, q_idx)
             add kind_label(TokenKind.String) to out
             i = t_end
             continue
-        if is_digit(ch):
-            imm t_end = scan_number_end(line, n, i)
+        if is_digit_byte(b):
+            imm t_end = scan_number_end(sl, n, i)
             add kind_label(TokenKind.Number) to out
             i = t_end
             continue
-        if is_ident_start(ch):
-            imm t_end = scan_ident_end(line, n, i)
-            imm word = syn_slice(line, i, t_end)
+        if is_ident_start_byte(b):
+            imm t_end = scan_ident_end(sl, n, i)
+            imm word: TEXT = f"{sl[i..t_end]}"
             add kind_label(classify_ident(word)) to out
             i = t_end
             continue

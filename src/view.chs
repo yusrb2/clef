@@ -393,7 +393,115 @@ task maybe_highlight_line(st: EditorState, file_row: NUMBER, line: TEXT, fallbac
             return f"{before}\x1b[7m{mid}\x1b[0m{after}"
     return maybe_color_col_mark(st, file_row, line, fallback, vcols)
 
-# Formats a single viewport row (reuses pre-split `lines`, zero redundant full-file scans).
+# Scrolls the viewport smoothly by `delta` lines (mouse wheel) and keeps cursor inside.
+task scroll_viewport(st: EditorState, delta: NUMBER) -> EditorState:
+    imm total = buffer.buffer_line_count(st.buf)
+    imm vrows = text_rows(st)
+    mut max_ro: NUMBER = total - vrows
+    if max_ro < 0:
+        max_ro = 0
+    imm next_ro = buffer.clamp_num(st.row_offset + delta, 0, max_ro)
+    mut next_r: NUMBER = st.row
+    if next_r < next_ro:
+        next_r = next_ro
+    if next_r >= next_ro + vrows:
+        next_r = next_ro + vrows - 1
+    next_r = buffer.clamp_num(next_r, 0, total - 1)
+    return EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: st.ext,
+        ide: st.ide,
+        row: next_r,
+        col: st.col,
+        row_offset: next_ro,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: st.status_msg,
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    )
+
+# Handles SGR left-click: switches tab on row 1, opens sidebar file, or places cursor in text.
+task handle_mouse_click(st: EditorState, packed: NUMBER) -> EditorState:
+    imm click_row: NUMBER = (packed - (packed % 10000)) / 10000
+    imm click_col: NUMBER = packed % 10000
+    imm show_tabs = tabs.tabs_visible(st.tabbar)
+    if show_tabs and click_row < 1.5:
+        return click_on_tabline(st, click_col)
+    imm top_offset: NUMBER = if show_tabs then 2 else 1
+    imm o = st.opts
+    imm d = st.ide
+    imm ex = d.explorer
+    imm show_sidebar = ex.open and exmod.explorer_fits_terminal(st.cols)
+    imm sb_w: NUMBER = if show_sidebar then o.sidebar_width + 1 else 0
+    if show_sidebar and click_col <= o.sidebar_width:
+        return open_sidebar_file_at(st, click_row - top_offset - 1)
+    imm total = buffer.buffer_line_count(st.buf)
+    imm gw: NUMBER = if o.show_gutter then gutter_width(total) + 1 else 0
+    imm target_r = st.row_offset + (click_row - top_offset)
+    mut target_c: NUMBER = st.col_offset + (click_col - sb_w - gw - 1)
+    if target_c < 0:
+        target_c = 0
+    return move_cursor(st, target_r, target_c)
+
+# Opens the file at `idx` in the sidebar explorer (or returns `st` unchanged if blank).
+task open_sidebar_file_at(st: EditorState, idx: NUMBER) -> EditorState:
+    imm d = st.ide
+    imm ex = d.explorer
+    imm chosen = exmod.explorer_text_at(ex.entries, idx)
+    if chosen == "":
+        return st
+    imm loaded = buffer.buffer_load(chosen)
+    imm next_ex = exmod.ExplorerState(open: ex.open, selected: idx, entries: ex.entries)
+    imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
+    imm e = st.ext
+    return EditorState(
+        buf: loaded,
+        tabbar: tabs.tabs_add(st.tabbar, loaded.path, buffer.buffer_to_text(loaded)),
+        opts: st.opts,
+        ext: default_extras(loaded.path, e.read_only),
+        ide: next_ide,
+        row: 0,
+        col: 0,
+        row_offset: 0,
+        col_offset: 0,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: f"Opened {chosen}",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    )
+
+# Switches directly to the clicked tab in the top tabline.
+task click_on_tabline(st: EditorState, click_col: NUMBER) -> EditorState:
+    imm tb = st.tabbar
+    imm n = tabs.tabs_count(tb)
+    mut x: NUMBER = 1
+    mut i: NUMBER = 0
+    while i < n:
+        imm name = tabs.tab_display_name(tabs.tabs_text_at(tb.paths, i))
+        imm mark: TEXT = if tabs.tabs_flag_at(tb.dirty, i) then "*" else ""
+        imm lbl_len = buffer.text_len(f" {name}{mark} ")
+        if click_col >= x and click_col < x + lbl_len:
+            return switch_tab(st, i - tb.active)
+        x += lbl_len
+        i += 1
+    return st
+
+# Formats a single viewport row (supports working soft wrap at `vcols`).
 task format_viewport_row(
     st: EditorState,
     lines: LIST<TEXT>,
@@ -409,8 +517,10 @@ task format_viewport_row(
         imm line = buffer.buffer_list_line_at(lines, file_row)
         imm o = st.opts
         imm e = st.ext
-        imm eff_end: NUMBER = if o.wrap_lines then buffer.text_len(line) else st.col_offset + vcols
-        imm vis_base = if use_hl then syntax.highlight_line_window(line, st.col_offset, eff_end) else buffer.text_slice(line, st.col_offset, eff_end)
+        imm line_len = buffer.text_len(line)
+        if o.wrap_lines and line_len > vcols:
+            return format_wrapped_row(line, line_len, file_row, digits, vcols, use_hl, show_gutter)
+        imm vis_base = if use_hl then syntax.highlight_line_window(line, st.col_offset, st.col_offset + vcols) else buffer.text_slice(line, st.col_offset, st.col_offset + vcols)
         imm vis_sel = maybe_highlight_line(st, file_row, line, vis_base, vcols)
         imm diag_msg: TEXT = if has_qf and buffer.num_eq(file_row, st.row) then qfmod.qf_msg_for_line(e.qf, file_row + 1) else ""
         imm visible: TEXT = if diag_msg != "" then f"{vis_sel}  \x1b[90m// {diag_msg}\x1b[0m" else vis_sel
@@ -424,6 +534,34 @@ task format_viewport_row(
         imm tilde_pad = make_spaces(digits - 1)
         return f"\x1b[90m{tilde_pad}~ \x1b[0m\x1b[K\r\n"
     return "\x1b[90m~\x1b[0m\x1b[K\r\n"
+
+# Wraps a long line cleanly across visual screen chunks of width `vcols`.
+task format_wrapped_row(
+    line: TEXT,
+    line_len: NUMBER,
+    file_row: NUMBER,
+    digits: NUMBER,
+    vcols: NUMBER,
+    use_hl: FLAG,
+    show_gutter: FLAG,
+) -> TEXT:
+    mut out: TEXT = ""
+    mut off: NUMBER = 0
+    mut first: FLAG = true
+    imm cont_pad = make_spaces(digits + 2)
+    while off < line_len:
+        imm chunk_end = off + vcols
+        imm seg = if use_hl then syntax.highlight_line_window(line, off, chunk_end) else buffer.text_slice(line, off, chunk_end)
+        if show_gutter and first:
+            imm num_str = pad_line_num(file_row + 1, digits)
+            out = f"{out} \x1b[90m{num_str} \x1b[0m{seg}\x1b[K\r\n"
+        if show_gutter and not first:
+            out = f"{out}\x1b[90m{cont_pad}\x1b[0m{seg}\x1b[K\r\n"
+        if not show_gutter:
+            out = f"{out}{seg}\x1b[K\r\n"
+        off = chunk_end
+        first = false
+    return out
 
 # Renders a minimal split divider overlay when 2-pane split view is active.
 task render_split_divider(st: EditorState, top_offset: NUMBER, vrows: NUMBER) -> TEXT:
@@ -1790,6 +1928,9 @@ task handle_normal_key_inner(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.End -> return move_cursor(st, st.row, buffer.buffer_line_len(st.buf, st.row))
         term.KeyKind.PageUp -> return move_cursor(st, st.row - vrows, st.col)
         term.KeyKind.PageDown -> return move_cursor(st, st.row + vrows, st.col)
+        term.KeyKind.ScrollUp -> return scroll_viewport(st, -3)
+        term.KeyKind.ScrollDown -> return scroll_viewport(st, 3)
+        term.KeyKind.MouseClick -> return handle_mouse_click(st, ev.code)
         term.KeyKind.PrevTab -> return switch_tab(st, -1)
         term.KeyKind.NextTab -> return switch_tab(st, 1)
         term.KeyKind.GotoDef -> return handle_goto_def(st)

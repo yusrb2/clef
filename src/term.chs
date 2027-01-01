@@ -36,6 +36,9 @@ pub enum KeyKind:
     End
     PageUp
     PageDown
+    MouseClick
+    ScrollUp
+    ScrollDown
     PrevTab
     NextTab
     GotoDef
@@ -67,7 +70,8 @@ pub enum KeyKind:
     CtrlC
     Eof
 
-# Parsed keyboard event with optional printable character payload.
+# Parsed keyboard or mouse event with optional payload.
+# For MouseClick, `code` packs `(row_1based * 10000) + col_1based`.
 pub record KeyEvent:
     kind: KeyKind
     code: NUMBER
@@ -196,7 +200,44 @@ task parse_csi_seq() -> KeyEvent:
         54 -> return parse_csi_5_or_6(KeyKind.PageDown, KeyKind.NextTab)
         55 -> return parse_tilde_key(KeyKind.Home)
         56 -> return parse_tilde_key(KeyKind.End)
+        60 -> return parse_sgr_mouse()
         _ -> return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+
+# Parses SGR 1006 mouse sequences: ESC '[' '<' btn ';' col ';' row ('M'|'m').
+task parse_sgr_mouse() -> KeyEvent:
+    mut btn: NUMBER = 0
+    mut col: NUMBER = 0
+    mut row: NUMBER = 0
+    mut stage: NUMBER = 0
+    mut steps: NUMBER = 0
+    while steps < 32:
+        imm b = read_raw_byte()
+        if b < 0:
+            return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+        imm is_dig = b > 47.5 and b < 57.5
+        if is_dig and stage < 0.5:
+            btn = btn * 10 + (b - 48)
+        if is_dig and stage > 0.5 and stage < 1.5:
+            col = col * 10 + (b - 48)
+        if is_dig and stage > 1.5:
+            row = row * 10 + (b - 48)
+        if b > 58.5 and b < 59.5:
+            stage += 1
+        if b > 76.5 and b < 77.5:
+            return decode_mouse_press(btn, col, row)
+        if b > 108.5 and b < 109.5:
+            return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+        steps += 1
+    return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+
+task decode_mouse_press(btn: NUMBER, col: NUMBER, row: NUMBER) -> KeyEvent:
+    if btn > 63.5 and btn < 64.5:
+        return KeyEvent(kind: KeyKind.ScrollUp, code: 0, ch: "")
+    if btn > 64.5 and btn < 65.5:
+        return KeyEvent(kind: KeyKind.ScrollDown, code: 0, ch: "")
+    if btn < 0.5:
+        return KeyEvent(kind: KeyKind.MouseClick, code: row * 10000 + col, ch: "")
+    return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
 
 # Parses CSI '1~' (Home), '15~' (F5), '17~' (F6), '1;2A/B/C/D' (Shift+Arrows), or '1;3C/D' (Alt+Right/Alt+Left).
 task parse_csi_1() -> KeyEvent:

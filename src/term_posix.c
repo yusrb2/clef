@@ -237,8 +237,8 @@ void clef_term_restore(void) {
     }
     tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_orig_termios);
     g_raw_active = 0;
-    /* Ensure cursor is visible and leave alternate screen if active. */
-    const char *seq = "\x1b[?25h\x1b[?1049l\x1b[0m";
+    /* Ensure cursor is visible, disable mouse tracking, and leave alternate screen. */
+    const char *seq = "\x1b[?25h\x1b[?1006l\x1b[?1000l\x1b[?1049l\x1b[0m";
     size_t len = strlen(seq);
     ssize_t ignored = write(STDOUT_FILENO, seq, len);
     (void)ignored;
@@ -277,8 +277,8 @@ int64_t clef_term_enter_raw(void) {
     sa.sa_flags = 0;
     sigaction(SIGWINCH, &sa, NULL);
 
-    /* Switch to alternate screen buffer and hide cursor. */
-    const char *seq = "\x1b[?1049h\x1b[?25l";
+    /* Switch to alternate screen buffer, enable SGR mouse tracking, and hide cursor. */
+    const char *seq = "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?25l";
     size_t len = strlen(seq);
     ssize_t ignored = write(STDOUT_FILENO, seq, len);
     (void)ignored;
