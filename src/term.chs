@@ -35,6 +35,14 @@ pub enum KeyKind:
     PageDown
     PrevTab
     NextTab
+    GotoDef
+    JumpBack
+    CtrlO
+    CtrlE
+    CtrlSpace
+    RunF5
+    RunF6
+    ToggleDrawer
     CtrlS
     CtrlQ
     CtrlG
@@ -137,6 +145,9 @@ task parse_escape_seq() -> KeyEvent:
     match b1:
         91 -> return parse_csi_seq()
         79 -> return parse_ss3_seq()
+        44 -> return KeyEvent(kind: KeyKind.JumpBack, code: 44, ch: "")
+        46 -> return KeyEvent(kind: KeyKind.GotoDef, code: 46, ch: "")
+        96 -> return KeyEvent(kind: KeyKind.ToggleDrawer, code: 96, ch: "")
         98 -> return KeyEvent(kind: KeyKind.PrevTab, code: 0, ch: "")
         102 -> return KeyEvent(kind: KeyKind.NextTab, code: 0, ch: "")
         112 -> return KeyEvent(kind: KeyKind.CmdPalette, code: 0, ch: "")
@@ -163,6 +174,7 @@ task parse_csi_seq() -> KeyEvent:
         72 -> return KeyEvent(kind: KeyKind.Home, code: 0, ch: "")
         70 -> return KeyEvent(kind: KeyKind.End, code: 0, ch: "")
         49 -> return parse_csi_1()
+        50 -> return parse_csi_2()
         51 -> return parse_tilde_key(KeyKind.Delete)
         52 -> return parse_tilde_key(KeyKind.End)
         53 -> return parse_csi_5_or_6(KeyKind.PageUp, KeyKind.PrevTab)
@@ -171,11 +183,15 @@ task parse_csi_seq() -> KeyEvent:
         56 -> return parse_tilde_key(KeyKind.End)
         _ -> return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
 
-# Parses CSI '1~' (Home), '1;2A/B/C/D' (Shift+Arrows), or '1;3C/D' (Alt+Right/Alt+Left).
+# Parses CSI '1~' (Home), '15~' (F5), '17~' (F6), '1;2A/B/C/D' (Shift+Arrows), or '1;3C/D' (Alt+Right/Alt+Left).
 task parse_csi_1() -> KeyEvent:
     imm b3 = read_raw_byte()
     if b3 == 126:
         return KeyEvent(kind: KeyKind.Home, code: 0, ch: "")
+    if b3 == 53:
+        return parse_tilde_key(KeyKind.RunF5)
+    if b3 == 55:
+        return parse_tilde_key(KeyKind.RunF6)
     if b3 == 59:
         imm m = read_raw_byte()
         imm dir = read_raw_byte()
@@ -185,6 +201,13 @@ task parse_csi_1() -> KeyEvent:
             return KeyEvent(kind: KeyKind.PrevTab, code: 0, ch: "")
         if m == 51 and dir == 67:
             return KeyEvent(kind: KeyKind.NextTab, code: 0, ch: "")
+    return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+
+# Parses CSI '24~' (F12 -> Go-to-Definition).
+task parse_csi_2() -> KeyEvent:
+    imm b3 = read_raw_byte()
+    if b3 == 52:
+        return parse_tilde_key(KeyKind.GotoDef)
     return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
 
 task parse_shift_arrow(dir: NUMBER) -> KeyEvent:
@@ -224,14 +247,17 @@ pub task term_read_key() -> KeyEvent:
             return KeyEvent(kind: KeyKind.Resize, code: 0, ch: "")
         return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
     match b:
+        0 -> return KeyEvent(kind: KeyKind.CtrlSpace, code: 0, ch: "")
         2 -> return KeyEvent(kind: KeyKind.CtrlB, code: 2, ch: "")
         3 -> return KeyEvent(kind: KeyKind.CtrlC, code: 3, ch: "")
+        5 -> return KeyEvent(kind: KeyKind.CtrlE, code: 5, ch: "")
         6 -> return KeyEvent(kind: KeyKind.CtrlF, code: 6, ch: "")
         7 -> return KeyEvent(kind: KeyKind.CtrlG, code: 7, ch: "")
         8 -> return KeyEvent(kind: KeyKind.CtrlH, code: 8, ch: "")
         9 -> return KeyEvent(kind: KeyKind.Tab, code: 9, ch: "")
         10 -> return KeyEvent(kind: KeyKind.Enter, code: 10, ch: "")
         13 -> return KeyEvent(kind: KeyKind.Enter, code: 13, ch: "")
+        15 -> return KeyEvent(kind: KeyKind.CtrlO, code: 15, ch: "")
         16 -> return KeyEvent(kind: KeyKind.CtrlP, code: 16, ch: "")
         17 -> return KeyEvent(kind: KeyKind.CtrlQ, code: 17, ch: "")
         19 -> return KeyEvent(kind: KeyKind.CtrlS, code: 19, ch: "")
