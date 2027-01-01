@@ -60,6 +60,7 @@ build:
 	@mkdir -p $(BUILD_DIR)
 	python3 scripts/bundle.py
 	$(CHANT) build $(BUILD_DIR)/clef_bundle.chs --emit-c=$(EMIT_C) || test -f $(EMIT_C)
+	python3 scripts/patch_c.py $(EMIT_C)
 	$(CC) $(CFLAGS) $(EMIT_C) $(SHIM_C) -o $(TARGET)
 
 clean:

@@ -421,11 +421,12 @@ task is_nl_byte(b: NUMBER) -> FLAG:
 pub task buffer_line_offsets(buf: TextBuffer) -> LIST<NUMBER>:
     imm full = buffer_to_text(buf)
     imm n = text_len(full)
+    imm sl = full[0..]
     mut offs: LIST<NUMBER> = []
     add 0 to offs
     mut i: NUMBER = 0
     while i < n:
-        if is_nl_byte(byte_at(full, i)):
+        if is_nl_byte(byte_at(sl, i)):
             add i + 1 to offs
         i += 1
     return offs
@@ -438,15 +439,28 @@ pub task buffer_offset_for_row(offsets: LIST<NUMBER>, row: NUMBER) -> NUMBER:
     imm r = clamp_num(row, 0, n - 1)
     return num_at(offsets, r)
 
-# Returns the total number of lines (O(N), zero alloc per byte).
+# Counts '\n' bytes in `s[start..start+plen]` (O(plen), zero strlen inside loop).
+task count_nl_in_range(s: TEXT, start: NUMBER, plen: NUMBER) -> NUMBER:
+    imm sl = s[0..]
+    mut found: NUMBER = 0
+    mut j: NUMBER = 0
+    while j < plen:
+        if is_nl_byte(byte_at(sl, start + j)):
+            found += 1
+        j += 1
+    return found
+
+# Returns the total number of lines by scanning Piece Table descriptors directly (zero alloc).
 pub task buffer_line_count(buf: TextBuffer) -> NUMBER:
-    imm full = buffer_to_text(buf)
-    imm n = text_len(full)
+    imm p_src = buf.piece_src
+    imm p_start = buf.piece_start
+    imm p_len = buf.piece_len
+    imm n = count of p_src
     mut lines: NUMBER = 1
     mut i: NUMBER = 0
     while i < n:
-        if is_nl_byte(byte_at(full, i)):
-            lines += 1
+        imm s = if num_eq(num_at(p_src, i), SRC_ORIGINAL) then buf.original else buf.add_buf
+        lines += count_nl_in_range(s, num_at(p_start, i), num_at(p_len, i))
         i += 1
     return lines
 
@@ -458,53 +472,130 @@ pub task buffer_all_lines(buf: TextBuffer) -> LIST<TEXT>:
 pub task buffer_list_line_at(lines: LIST<TEXT>, row: NUMBER) -> TEXT:
     return text_at(lines, row)
 
-# Safely fetches line at `row`, returning "" if out of range.
+# Finds the end index of the first '\n' at or after `from` inside `s[0..limit]`, or -1.
+task find_nl_before(s: TEXT, from: NUMBER, limit: NUMBER) -> NUMBER:
+    imm sl = s[0..]
+    mut j: NUMBER = from
+    while j < limit:
+        if is_nl_byte(byte_at(sl, j)):
+            return j
+        j += 1
+    return -1
+
+# Appends the slice of `s[st..st+plen]` belonging to `target_row` onto `out`.
+task collect_row_from_piece(s: TEXT, st: NUMBER, plen: NUMBER, cur_row: NUMBER, target_row: NUMBER, out: TEXT) -> TEXT:
+    imm seg_end = st + plen
+    mut r: NUMBER = cur_row
+    mut pos: NUMBER = st
+    while pos < seg_end:
+        imm nl = find_nl_before(s, pos, seg_end)
+        if num_eq(r, target_row):
+            imm end_idx = if nl < 0 then seg_end else nl
+            imm part = if end_idx > pos then text_slice(s, pos, end_idx) else ""
+            return f"{out}{part}"
+        if nl < 0:
+            return out
+        r += 1
+        pos = nl + 1
+    return out
+
+# Safely fetches line at `row` by scanning pieces directly (zero split_lines allocation).
 pub task buffer_line_at(buf: TextBuffer, row: NUMBER) -> TEXT:
-    imm lines = split_lines(buffer_to_text(buf))
-    mut idx: NUMBER = 0
-    for line in lines:
-        if num_eq(idx, row):
-            return line
-        idx += 1
-    return ""
+    if row < 0:
+        return ""
+    imm p_src = buf.piece_src
+    imm p_start = buf.piece_start
+    imm p_len = buf.piece_len
+    imm n = count of p_src
+    mut cur_row: NUMBER = 0
+    mut out: TEXT = ""
+    mut i: NUMBER = 0
+    while i < n:
+        imm st = num_at(p_start, i)
+        imm plen = num_at(p_len, i)
+        imm s = if num_eq(num_at(p_src, i), SRC_ORIGINAL) then buf.original else buf.add_buf
+        imm nls = count_nl_in_range(s, st, plen)
+        if cur_row + nls >= row and cur_row <= row:
+            out = collect_row_from_piece(s, st, plen, cur_row, row, out)
+        cur_row += nls
+        if cur_row > row:
+            return out
+        i += 1
+    return out
 
-# Returns byte length of line at `row`.
+# Counts bytes belonging to `target_row` inside a single piece slice.
+task count_row_bytes_in_piece(s: TEXT, st: NUMBER, plen: NUMBER, cur_row: NUMBER, target_row: NUMBER) -> NUMBER:
+    imm seg_end = st + plen
+    mut r: NUMBER = cur_row
+    mut pos: NUMBER = st
+    while pos < seg_end:
+        imm nl = find_nl_before(s, pos, seg_end)
+        if nl < 0:
+            return if num_eq(r, target_row) then seg_end - pos else 0
+        if num_eq(r, target_row):
+            return nl - pos
+        r += 1
+        pos = nl + 1
+    return 0
+
+# Returns byte length of line at `row` by scanning pieces directly (zero alloc).
 pub task buffer_line_len(buf: TextBuffer, row: NUMBER) -> NUMBER:
-    return text_len(buffer_line_at(buf, row))
+    if row < 0:
+        return 0
+    imm p_src = buf.piece_src
+    imm p_start = buf.piece_start
+    imm p_len = buf.piece_len
+    imm n = count of p_src
+    mut cur_row: NUMBER = 0
+    mut llen: NUMBER = 0
+    mut i: NUMBER = 0
+    while i < n:
+        imm st = num_at(p_start, i)
+        imm plen = num_at(p_len, i)
+        imm s = if num_eq(num_at(p_src, i), SRC_ORIGINAL) then buf.original else buf.add_buf
+        imm nls = count_nl_in_range(s, st, plen)
+        if cur_row + nls >= row and cur_row <= row:
+            llen += count_row_bytes_in_piece(s, st, plen, cur_row, row)
+        cur_row += nls
+        if cur_row > row:
+            return llen
+        i += 1
+    return llen
 
-# Converts a (row, col) coordinate into a clamped byte offset in `full`.
+# Converts a (row, col) coordinate into a clamped byte offset in `full` (zero alloc).
 task row_col_to_offset(full: TEXT, row: NUMBER, col: NUMBER) -> NUMBER:
-    imm lines = split_lines(full)
-    imm total_rows = count of lines
-    imm r = clamp_num(row, 0, total_rows - 1)
-    mut offset: NUMBER = 0
-    mut idx: NUMBER = 0
-    for line in lines:
-        imm llen = text_len(line)
-        if num_eq(idx, r):
-            return offset + clamp_num(col, 0, llen)
-        offset += llen + 1
-        idx += 1
-    return text_len(full)
+    imm n = text_len(full)
+    mut cur_row: NUMBER = 0
+    mut line_start: NUMBER = 0
+    while line_start <= n:
+        imm nl = find_nl_before(full, line_start, n)
+        imm line_end = if nl < 0 then n else nl
+        if cur_row >= row or nl < 0:
+            return line_start + clamp_num(col, 0, line_end - line_start)
+        cur_row += 1
+        line_start = nl + 1
+    return n
 
-# Converts a byte offset into a 0-based line index (O(N), zero alloc per byte).
+# Converts a byte offset into a 0-based line index (O(N), zero strlen inside loop).
 task offset_to_row(full: TEXT, offset: NUMBER) -> NUMBER:
     imm lim = clamp_num(offset, 0, text_len(full))
+    imm sl = full[0..]
     mut row: NUMBER = 0
     mut i: NUMBER = 0
     while i < lim:
-        if is_nl_byte(byte_at(full, i)):
+        if is_nl_byte(byte_at(sl, i)):
             row += 1
         i += 1
     return row
 
-# Converts a byte offset into a 0-based column index (O(N), zero alloc per byte).
+# Converts a byte offset into a 0-based column index (O(N), zero strlen inside loop).
 task offset_to_col(full: TEXT, offset: NUMBER) -> NUMBER:
     imm lim = clamp_num(offset, 0, text_len(full))
+    imm sl = full[0..]
     mut last_nl: NUMBER = -1
     mut i: NUMBER = 0
     while i < lim:
-        if is_nl_byte(byte_at(full, i)):
+        if is_nl_byte(byte_at(sl, i)):
             last_nl = i
         i += 1
     return lim - (last_nl + 1)
@@ -582,8 +673,13 @@ task record_insert(buf: TextBuffer, pos: NUMBER, text: TEXT, row: NUMBER, col: N
     imm op = EditOp(kind: OP_INSERT, pos: pos, text: text, row: row, col: col)
     imm b1 = apply_piece_insert(buf, pos, text)
     imm b2 = push_undo_op(b1, op)
+    imm tlen = text_len(text)
+    if num_eq(tlen, 1):
+        if is_nl_byte(byte_at(text, 0)):
+            return EditResult(buf: b2, row: row + 1, col: 0)
+        return EditResult(buf: b2, row: row, col: col + 1)
     imm full = buffer_to_text(b2)
-    imm new_pos = pos + text_len(text)
+    imm new_pos = pos + tlen
     return EditResult(buf: b2, row: offset_to_row(full, new_pos), col: offset_to_col(full, new_pos))
 
 # Deletes `del_len` bytes at `pos`, records the deleted text for undo, and computes new cursor.
@@ -595,8 +691,7 @@ task record_delete(buf: TextBuffer, pos: NUMBER, del_len: NUMBER, row: NUMBER, c
     imm op = EditOp(kind: OP_DELETE, pos: pos, text: removed, row: row, col: col)
     imm b1 = apply_piece_delete(buf, pos, text_len(removed))
     imm b2 = push_undo_op(b1, op)
-    imm after = buffer_to_text(b2)
-    return EditResult(buf: b2, row: offset_to_row(after, pos), col: offset_to_col(after, pos))
+    return EditResult(buf: b2, row: offset_to_row(before, pos), col: offset_to_col(before, pos))
 
 # Inserts `ch` at (`row`, `col`) and advances the cursor.
 pub task buffer_insert_char(buf: TextBuffer, row: NUMBER, col: NUMBER, ch: TEXT) -> EditResult:

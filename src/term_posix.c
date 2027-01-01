@@ -87,6 +87,7 @@ int64_t clef_async_poll(void) { return -1; }
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -261,7 +262,7 @@ int64_t clef_term_enter_raw(void) {
     raw.c_cflag |= (tcflag_t)(CS8);
     raw.c_lflag &= (tcflag_t)~(ECHO | ICANON | IEXTEN | ISIG);
     raw.c_cc[VMIN] = 0;
-    raw.c_cc[VTIME] = 1; /* 100ms timeout so SIGWINCH is observed promptly. */
+    raw.c_cc[VTIME] = 0; /* Non-blocking reads; poll() handles snappy 20ms timeout. */
 
     if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) == -1) {
         return -1;
@@ -310,13 +311,21 @@ int64_t clef_term_poll_resize(void) {
 }
 
 int64_t clef_term_read_byte(void) {
+    struct pollfd pfd;
+    pfd.fd = STDIN_FILENO;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int pr = poll(&pfd, 1, 20);
+    if (pr <= 0) {
+        return -1; /* timeout or EINTR */
+    }
     unsigned char ch = 0;
     ssize_t n = read(STDIN_FILENO, &ch, 1);
     if (n == 1) {
         return (int64_t)ch;
     }
     if (n == 0) {
-        return -1; /* timeout */
+        return -1;
     }
     if (errno == EAGAIN || errno == EINTR) {
         return -1;
