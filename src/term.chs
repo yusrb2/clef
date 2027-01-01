@@ -279,6 +279,7 @@ pub task term_read_key() -> KeyEvent:
         25 -> return KeyEvent(kind: KeyKind.CtrlY, code: 25, ch: "")
         26 -> return KeyEvent(kind: KeyKind.CtrlZ, code: 26, ch: "")
         27 -> return parse_escape_seq()
+        29 -> return KeyEvent(kind: KeyKind.MatchBracket, code: 29, ch: "")
         31 -> return KeyEvent(kind: KeyKind.CtrlSlash, code: 31, ch: "")
         127 -> return KeyEvent(kind: KeyKind.Backspace, code: 127, ch: "")
         _ -> return decode_printable_or_none(b)
