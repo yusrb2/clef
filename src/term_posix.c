@@ -1,3 +1,88 @@
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <conio.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <windows.h>
+
+#define CLEF_FRAME_CAP (256u * 1024u)
+static char g_frame_buf[CLEF_FRAME_CAP];
+static size_t g_frame_len = 0;
+static DWORD g_orig_out_mode = 0;
+static DWORD g_orig_in_mode = 0;
+static int g_win_raw_active = 0;
+
+void clef_frame_reset(void) { g_frame_len = 0; }
+
+int64_t clef_frame_append_cstr(void *ptr) {
+    if (ptr == NULL) return 0;
+    const char *s = (const char *)ptr;
+    size_t n = strlen(s);
+    if (n > CLEF_FRAME_CAP - g_frame_len) n = CLEF_FRAME_CAP - g_frame_len;
+    if (n > 0) { memcpy(g_frame_buf + g_frame_len, s, n); g_frame_len += n; }
+    return (int64_t)n;
+}
+
+int64_t clef_frame_flush(void) {
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD written = 0;
+    if (!WriteFile(h, g_frame_buf, (DWORD)g_frame_len, &written, NULL)) {
+        g_frame_len = 0;
+        return -1;
+    }
+    g_frame_len = 0;
+    return (int64_t)written;
+}
+
+void clef_term_restore(void) {
+    if (!g_win_raw_active) return;
+    SetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), g_orig_out_mode);
+    SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), g_orig_in_mode);
+    g_win_raw_active = 0;
+}
+
+int64_t clef_term_enter_raw(void) {
+    HANDLE hout = GetStdHandle(STD_OUTPUT_HANDLE);
+    HANDLE hin = GetStdHandle(STD_INPUT_HANDLE);
+    if (!GetConsoleMode(hout, &g_orig_out_mode) || !GetConsoleMode(hin, &g_orig_in_mode)) return -1;
+    SetConsoleMode(hout, g_orig_out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    SetConsoleMode(hin, (g_orig_in_mode & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT)) | ENABLE_VIRTUAL_TERMINAL_INPUT);
+    g_win_raw_active = 1;
+    return 0;
+}
+
+int64_t clef_term_rows(void) {
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (!GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info)) return 24;
+    return (int64_t)(info.srWindow.Bottom - info.srWindow.Top + 1);
+}
+
+int64_t clef_term_cols(void) {
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (!GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info)) return 80;
+    return (int64_t)(info.srWindow.Right - info.srWindow.Left + 1);
+}
+
+int64_t clef_term_poll_resize(void) { return 0; }
+
+int64_t clef_term_read_byte(void) {
+    if (!_kbhit()) { Sleep(10); return -1; }
+    return (int64_t)(unsigned char)_getch();
+}
+
+int64_t clef_term_write_cstr(void *ptr) {
+    clef_frame_reset();
+    clef_frame_append_cstr(ptr);
+    return clef_frame_flush();
+}
+
+void clef_async_close(void) {}
+int64_t clef_async_start_check(void *path_ptr) { (void)path_ptr; return -1; }
+int64_t clef_async_poll(void) { return -1; }
+
+#else /* POSIX (Artix Linux / macOS / BSD) */
+
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
@@ -258,3 +343,5 @@ int64_t clef_term_write_cstr(void *ptr) {
     }
     return (int64_t)sent;
 }
+
+#endif /* _WIN32 */
