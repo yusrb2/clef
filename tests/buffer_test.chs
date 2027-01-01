@@ -171,3 +171,19 @@ test "undo restores deleted text across newline boundary":
     assert_eq(buffer.buffer_to_text(u1.buf), "ab\ncd")
     assert_eq(u1.row, 1)
     assert_eq(u1.col, 0)
+
+test "replace_at replaces exact span and advances cursor":
+    imm b0 = buffer.buffer_empty()
+    imm r1 = buffer.buffer_insert_char(b0, 0, 0, "hello world")
+    imm rep = buffer.buffer_replace_at(r1.buf, 0, 6, 5, "clef")
+    assert_eq(buffer.buffer_to_text(rep.buf), "hello clef")
+    assert_eq(rep.row, 0)
+    assert_eq(rep.col, 10)
+
+test "replace_all replaces every non-overlapping match cleanly":
+    imm b0 = buffer.buffer_empty()
+    imm r1 = buffer.buffer_insert_char(b0, 0, 0, "foo bar foo baz foo")
+    imm rep = buffer.buffer_replace_all(r1.buf, "foo", "qux!")
+    assert_eq(buffer.buffer_to_text(rep.buf), "qux! bar qux! baz qux!")
+    imm rb = rep.buf
+    assert rb.dirty == true

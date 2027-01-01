@@ -15,6 +15,9 @@ pub enum PromptMode:
     SaveAs
     PaletteFiles
     PaletteCmds
+    ReplaceQuery
+    ReplaceWith
+    ReplaceConfirm
 
 # Toggleable editor UI flags controlled from the Command Palette or config.
 pub record UiOpts:
@@ -245,6 +248,9 @@ task render_status_bar(st: EditorState) -> TEXT:
         PromptMode.SaveAs -> left = f" Save as: {st.prompt_input}"
         PromptMode.PaletteFiles -> left = f" Quick Open: {st.prompt_input}"
         PromptMode.PaletteCmds -> left = f" Command: {st.prompt_input}"
+        PromptMode.ReplaceQuery -> left = f" Replace find: {st.prompt_input}"
+        PromptMode.ReplaceWith -> left = f" Replace '{st.last_query}' with: {st.prompt_input}"
+        PromptMode.ReplaceConfirm -> left = f" '{st.last_query}' -> '{st.prompt_input}' [y:Replace n:Skip a:All Esc:Done]"
         PromptMode.None -> left = f" {file_label}{dirty_mark}  |  {st.status_msg}"
     imm avail = st.cols - buffer.text_len(right)
     mut ltrim: TEXT = left
@@ -308,7 +314,8 @@ task format_viewport_row(
 ) -> TEXT:
     if file_row < total:
         imm line = buffer.buffer_line_at(st.buf, file_row)
-        imm visible = if use_hl then syntax.highlight_line_window(line, st.col_offset, st.col_offset + vcols) else buffer.text_slice(line, st.col_offset, st.col_offset + vcols)
+        imm vis_base = if use_hl then syntax.highlight_line_window(line, st.col_offset, st.col_offset + vcols) else buffer.text_slice(line, st.col_offset, st.col_offset + vcols)
+        imm visible = maybe_highlight_match(st, file_row, line, vis_base, vcols)
         if show_gutter:
             imm num_str = pad_line_num(file_row + 1, digits)
             return f"\x1b[90m{num_str} \x1b[0m{visible}\x1b[K\r\n"
@@ -329,6 +336,21 @@ task render_active_palette(st: EditorState) -> TEXT:
         imm body = pal.render_palette_overlay(pal.PaletteMode.Commands, st.prompt_input, filtered, st.pal_sel, st.cols)
         return f"\x1b[1;1H{body}"
     return ""
+
+# Highlights the active match span on screen during interactive ReplaceConfirm mode.
+task maybe_highlight_match(st: EditorState, file_row: NUMBER, line: TEXT, fallback: TEXT, vcols: NUMBER) -> TEXT:
+    if st.prompt_mode != PromptMode.ReplaceConfirm:
+        return fallback
+    if not buffer.num_eq(file_row, st.row):
+        return fallback
+    imm qlen = buffer.text_len(st.last_query)
+    if qlen <= 0:
+        return fallback
+    imm win_end = st.col_offset + vcols
+    imm before = buffer.text_slice(line, st.col_offset, st.col)
+    imm mid = buffer.text_slice(line, st.col, st.col + qlen)
+    imm after = buffer.text_slice(line, st.col + qlen, win_end)
+    return f"{before}\x1b[7;33m{mid}\x1b[0m{after}"
 
 # Helper to update editor state with a buffer edit result.
 task apply_edit(st: EditorState, res: buffer.EditResult, msg: TEXT) -> EditorState:
@@ -518,7 +540,224 @@ task submit_prompt(st: EditorState) -> EditorState:
         PromptMode.SaveAs -> return submit_save_as(st)
         PromptMode.PaletteFiles -> return submit_palette_file(st)
         PromptMode.PaletteCmds -> return submit_palette_cmd(st)
+        PromptMode.ReplaceQuery -> return submit_replace_query(st)
+        PromptMode.ReplaceWith -> return submit_replace_with(st)
+        PromptMode.ReplaceConfirm -> return st
         PromptMode.None -> return st
+
+# Step 1 of Search & Replace: store query and prompt for replacement string.
+task submit_replace_query(st: EditorState) -> EditorState:
+    imm q = st.prompt_input
+    if q == "":
+        return cancel_prompt(st)
+    return EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        row: st.row,
+        col: st.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: "",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.ReplaceWith,
+        prompt_input: "",
+        last_query: q,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    )
+
+# Step 2 of Search & Replace: jump to first match and show interactive confirmation bar.
+task submit_replace_with(st: EditorState) -> EditorState:
+    imm repl = st.prompt_input
+    imm hit = buffer.buffer_find_forward(st.buf, st.last_query, st.row, st.col)
+    if not hit.found:
+        return EditorState(
+            buf: st.buf,
+            tabbar: st.tabbar,
+            opts: st.opts,
+            row: st.row,
+            col: st.col,
+            row_offset: st.row_offset,
+            col_offset: st.col_offset,
+            rows: st.rows,
+            cols: st.cols,
+            status_msg: f"Not found: {st.last_query}",
+            quit_warned: false,
+            should_quit: false,
+            prompt_mode: PromptMode.None,
+            prompt_input: "",
+            last_query: st.last_query,
+            pal_items: st.pal_items,
+            pal_sel: 0,
+        )
+    else:
+        return scroll_to_cursor(EditorState(
+            buf: st.buf,
+            tabbar: st.tabbar,
+            opts: st.opts,
+            row: hit.row,
+            col: hit.col,
+            row_offset: st.row_offset,
+            col_offset: st.col_offset,
+            rows: st.rows,
+            cols: st.cols,
+            status_msg: "",
+            quit_warned: false,
+            should_quit: false,
+            prompt_mode: PromptMode.ReplaceConfirm,
+            prompt_input: repl,
+            last_query: st.last_query,
+            pal_items: st.pal_items,
+            pal_sel: 0,
+        ))
+
+# Handles single-key actions during interactive ReplaceConfirm (`y` replace, `n` skip, `a` all).
+task handle_replace_confirm_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
+    if ev.kind == term.KeyKind.Esc or ev.kind == term.KeyKind.CtrlC:
+        return EditorState(
+            buf: st.buf,
+            tabbar: st.tabbar,
+            opts: st.opts,
+            row: st.row,
+            col: st.col,
+            row_offset: st.row_offset,
+            col_offset: st.col_offset,
+            rows: st.rows,
+            cols: st.cols,
+            status_msg: "Replace done",
+            quit_warned: false,
+            should_quit: false,
+            prompt_mode: PromptMode.None,
+            prompt_input: "",
+            last_query: st.last_query,
+            pal_items: st.pal_items,
+            pal_sel: 0,
+        )
+    else:
+        return dispatch_replace_confirm_char(st, ev)
+
+task dispatch_replace_confirm_char(st: EditorState, ev: term.KeyEvent) -> EditorState:
+    if ev.kind != term.KeyKind.Char:
+        return st
+    match ev.ch:
+        "y" -> return replace_next_match(st)
+        "n" -> return skip_to_next_match(st)
+        "a" -> return replace_all_matches(st)
+        _ -> return st
+
+task replace_next_match(st: EditorState) -> EditorState:
+    imm qlen = buffer.text_len(st.last_query)
+    imm repl = st.prompt_input
+    imm res = buffer.buffer_replace_at(st.buf, st.row, st.col, qlen, repl)
+    imm next_hit = buffer.buffer_find_forward(res.buf, st.last_query, res.row, res.col)
+    if not next_hit.found:
+        return scroll_to_cursor(EditorState(
+            buf: res.buf,
+            tabbar: st.tabbar,
+            opts: st.opts,
+            row: res.row,
+            col: res.col,
+            row_offset: st.row_offset,
+            col_offset: st.col_offset,
+            rows: st.rows,
+            cols: st.cols,
+            status_msg: "Replaced last match",
+            quit_warned: false,
+            should_quit: false,
+            prompt_mode: PromptMode.None,
+            prompt_input: "",
+            last_query: st.last_query,
+            pal_items: st.pal_items,
+            pal_sel: 0,
+        ))
+    return scroll_to_cursor(EditorState(
+        buf: res.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        row: next_hit.row,
+        col: next_hit.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: "",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.ReplaceConfirm,
+        prompt_input: repl,
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    ))
+
+task skip_to_next_match(st: EditorState) -> EditorState:
+    imm hit = buffer.buffer_find_forward(st.buf, st.last_query, st.row, st.col + 1)
+    if not hit.found:
+        return EditorState(
+            buf: st.buf,
+            tabbar: st.tabbar,
+            opts: st.opts,
+            row: st.row,
+            col: st.col,
+            row_offset: st.row_offset,
+            col_offset: st.col_offset,
+            rows: st.rows,
+            cols: st.cols,
+            status_msg: "No more matches",
+            quit_warned: false,
+            should_quit: false,
+            prompt_mode: PromptMode.None,
+            prompt_input: "",
+            last_query: st.last_query,
+            pal_items: st.pal_items,
+            pal_sel: 0,
+        )
+    else:
+        return scroll_to_cursor(EditorState(
+            buf: st.buf,
+            tabbar: st.tabbar,
+            opts: st.opts,
+            row: hit.row,
+            col: hit.col,
+            row_offset: st.row_offset,
+            col_offset: st.col_offset,
+            rows: st.rows,
+            cols: st.cols,
+            status_msg: "",
+            quit_warned: false,
+            should_quit: false,
+            prompt_mode: PromptMode.ReplaceConfirm,
+            prompt_input: st.prompt_input,
+            last_query: st.last_query,
+            pal_items: st.pal_items,
+            pal_sel: 0,
+        ))
+
+task replace_all_matches(st: EditorState) -> EditorState:
+    imm res = buffer.buffer_replace_all(st.buf, st.last_query, st.prompt_input)
+    return scroll_to_cursor(EditorState(
+        buf: res.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        row: res.row,
+        col: res.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: f"Replaced all '{st.last_query}'",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    ))
 
 # Opens the file selected in the Quick Switcher (adds a new tab or switches to existing).
 task submit_palette_file(st: EditorState) -> EditorState:
@@ -923,6 +1162,7 @@ task move_right(st: EditorState) -> EditorState:
 pub task handle_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
     match st.prompt_mode:
         PromptMode.None -> return handle_normal_key(st, ev)
+        PromptMode.ReplaceConfirm -> return handle_replace_confirm_key(st, ev)
         _ -> return handle_prompt_key(st, ev)
 
 # Dispatches keys in normal editing mode using an exhaustive match on KeyKind.
@@ -937,6 +1177,7 @@ task handle_normal_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.CtrlS -> return handle_save(st)
         term.KeyKind.CtrlG -> return enter_prompt(st, PromptMode.GotoLine, "")
         term.KeyKind.CtrlF -> return enter_prompt(st, PromptMode.Find, st.last_query)
+        term.KeyKind.CtrlH -> return enter_prompt(st, PromptMode.ReplaceQuery, st.last_query)
         term.KeyKind.CtrlP -> return open_palette(st, PromptMode.PaletteFiles)
         term.KeyKind.CmdPalette -> return open_palette(st, PromptMode.PaletteCmds)
         term.KeyKind.CtrlZ -> return handle_undo(st)

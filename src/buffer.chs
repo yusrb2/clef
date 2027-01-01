@@ -613,6 +613,44 @@ pub task buffer_replace_line(buf: TextBuffer, row: NUMBER, new_text: TEXT, next_
         cur = i_res.buf
     return EditResult(buf: cur, row: r, col: clamp_num(next_col, 0, text_len(new_text)))
 
+# Replaces `del_len` bytes at (`row`, `col`) with `replacement`, recorded for Undo/Redo.
+pub task buffer_replace_at(buf: TextBuffer, row: NUMBER, col: NUMBER, del_len: NUMBER, replacement: TEXT) -> EditResult:
+    imm full = buffer_to_text(buf)
+    imm pos = row_col_to_offset(full, row, col)
+    mut cur = buf
+    if del_len > 0:
+        imm d_res = record_delete(cur, pos, del_len, row, col)
+        cur = d_res.buf
+    if text_len(replacement) > 0:
+        imm i_res = record_insert(cur, pos, replacement, row, col)
+        cur = i_res.buf
+    imm after = buffer_to_text(cur)
+    imm end_pos = pos + text_len(replacement)
+    return EditResult(buf: cur, row: offset_to_row(after, end_pos), col: offset_to_col(after, end_pos))
+
+# Replaces all non-overlapping occurrences of `query` with `replacement`.
+# Uses recursion to avoid Chant's loop scratch-arena reset across Piece Table allocations.
+pub task buffer_replace_all(buf: TextBuffer, query: TEXT, replacement: TEXT) -> EditResult:
+    imm qlen = text_len(query)
+    if qlen <= 0:
+        return EditResult(buf: buf, row: 0, col: 0)
+    return replace_all_step(buf, query, replacement, 0, 500)
+
+task replace_all_step(buf: TextBuffer, query: TEXT, replacement: TEXT, pos: NUMBER, remaining: NUMBER) -> EditResult:
+    if remaining <= 0:
+        return EditResult(buf: buf, row: 0, col: 0)
+    imm full = buffer_to_text(buf)
+    imm hit = find_in_line(full, query, pos)
+    if hit < 0:
+        return EditResult(buf: buf, row: 0, col: 0)
+    imm qlen = text_len(query)
+    imm rlen = text_len(replacement)
+    imm d_res = record_delete(buf, hit, qlen, offset_to_row(full, hit), offset_to_col(full, hit))
+    if rlen <= 0:
+        return replace_all_step(d_res.buf, query, replacement, hit, remaining - 1)
+    imm i_res = record_insert(d_res.buf, hit, replacement, offset_to_row(full, hit), offset_to_col(full, hit))
+    return replace_all_step(i_res.buf, query, replacement, hit + rlen, remaining - 1)
+
 # Deletes one byte before (`row`, `col`), joining with the previous line when `col == 0`.
 pub task buffer_delete_char(buf: TextBuffer, row: NUMBER, col: NUMBER) -> EditResult:
     imm full = buffer_to_text(buf)

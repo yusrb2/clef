@@ -35,6 +35,7 @@ pub enum KeyKind:
     CtrlQ
     CtrlG
     CtrlF
+    CtrlH
     CtrlP
     CmdPalette
     CtrlZ
@@ -208,7 +209,7 @@ pub task term_read_key() -> KeyEvent:
         3 -> return KeyEvent(kind: KeyKind.CtrlC, code: 3, ch: "")
         6 -> return KeyEvent(kind: KeyKind.CtrlF, code: 6, ch: "")
         7 -> return KeyEvent(kind: KeyKind.CtrlG, code: 7, ch: "")
-        8 -> return KeyEvent(kind: KeyKind.Backspace, code: 8, ch: "")
+        8 -> return KeyEvent(kind: KeyKind.CtrlH, code: 8, ch: "")
         9 -> return KeyEvent(kind: KeyKind.Tab, code: 9, ch: "")
         10 -> return KeyEvent(kind: KeyKind.Enter, code: 10, ch: "")
         13 -> return KeyEvent(kind: KeyKind.Enter, code: 13, ch: "")
