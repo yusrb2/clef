@@ -1,4 +1,4 @@
-# src/view.chs — Viewport scrolling, line-number gutter, status bar, ANSI renderer, and key handling.
+# src/view.chs — Viewport scrolling, gutter, status bar, highlighting, quickfix, selection, splits, and config.
 
 import "./term.chs" as term
 import "./buffer.chs" as buffer
@@ -7,6 +7,11 @@ import "./edit_utils.chs" as eu
 import "./tabs.chs" as tabs
 import "./palette.chs" as pal
 import "./session.chs" as ses
+import "./utf8.chs" as u8
+import "./quickfix.chs" as qfmod
+import "./selection.chs" as selmod
+import "./split.chs" as splitmod
+import "./config.chs" as cfgmod
 
 # Interactive prompt mode shown in the status bar area or floating palette overlay.
 pub enum PromptMode:
@@ -25,12 +30,27 @@ pub record UiOpts:
     show_gutter: FLAG
     wrap_lines: FLAG
     crlf_mode: FLAG
+    tab_width: NUMBER
+    color_column: NUMBER
 
-# Complete editor UI state (buffer, cursor, scroll offsets, tabs, prompt, and quit flag).
+# Grouped Fase 4 state (selection, clipboard, quickfix, read-only, mtime, split).
+pub record EditorExtras:
+    sel: selmod.Selection
+    clipboard: TEXT
+    qf: qfmod.QuickfixList
+    read_only: FLAG
+    loaded_mtime: NUMBER
+    mtime_warned: FLAG
+    split_mode: splitmod.SplitMode
+    active_pane: NUMBER
+    split_pending: FLAG
+
+# Complete editor UI state.
 pub record EditorState:
     buf: buffer.TextBuffer
     tabbar: tabs.TabBar
     opts: UiOpts
+    ext: EditorExtras
     row: NUMBER
     col: NUMBER
     row_offset: NUMBER
@@ -46,25 +66,95 @@ pub record EditorState:
     pal_items: LIST<TEXT>
     pal_sel: NUMBER
 
-# Default UI options (line numbers on, wrap off, LF line endings).
-task default_opts() -> UiOpts:
-    return UiOpts(show_gutter: true, wrap_lines: false, crlf_mode: false)
+# Loads default UI options merged with `~/.config/clef/config`.
+task load_ui_opts() -> UiOpts:
+    imm c = cfgmod.config_load()
+    return UiOpts(
+        show_gutter: c.show_gutter,
+        wrap_lines: c.soft_wrap,
+        crlf_mode: false,
+        tab_width: c.tab_width,
+        color_column: c.color_column,
+    )
+
+# Creates default Fase 4 extras for a buffer.
+task default_extras(path: TEXT, read_only: FLAG) -> EditorExtras:
+    return EditorExtras(
+        sel: selmod.sel_none(),
+        clipboard: "",
+        qf: qfmod.qf_empty(),
+        read_only: read_only,
+        loaded_mtime: buffer.buffer_disk_mtime(path),
+        mtime_warned: false,
+        split_mode: splitmod.SplitMode.Single,
+        active_pane: 0,
+        split_pending: false,
+    )
+
+# Clones `st` with updated `ext`.
+task with_ext(st: EditorState, next_ext: EditorExtras, msg: TEXT) -> EditorState:
+    return EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: next_ext,
+        row: st.row,
+        col: st.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: msg,
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    )
+
+# Clones `st` with updated `opts` and closes any active prompt/palette.
+task with_opts_and_close(st: EditorState, next_opts: UiOpts, msg: TEXT) -> EditorState:
+    return EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: next_opts,
+        ext: st.ext,
+        row: st.row,
+        col: st.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: msg,
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    )
 
 # Creates initial editor state for a loaded or empty buffer.
 pub task state_new(buf: buffer.TextBuffer, rows: NUMBER, cols: NUMBER) -> EditorState:
     imm tb = tabs.tabs_single(buf.path, buffer.buffer_to_text(buf))
-    return state_new_with_tabs(buf, tb, rows, cols)
+    return state_new_with_tabs_ro(buf, tb, rows, cols, false)
 
-# Creates initial editor state with an explicit TabBar (supports multi-file CLI).
-pub task state_new_with_tabs(buf: buffer.TextBuffer, tb: tabs.TabBar, rows: NUMBER, cols: NUMBER) -> EditorState:
-    mut msg: TEXT = "Ctrl+S Save | Ctrl+Q Quit | Ctrl+P Files | Alt+P Cmds | Ctrl+F Find"
-    if buf.path != "" and buf.path does not exist:
+# Creates initial editor state with explicit TabBar and read-only flag.
+pub task state_new_with_tabs_ro(buf: buffer.TextBuffer, tb: tabs.TabBar, rows: NUMBER, cols: NUMBER, read_only: FLAG) -> EditorState:
+    mut msg: TEXT = "Ctrl+S Save | Ctrl+Q Quit | Ctrl+P Files | Ctrl+B Check | Ctrl+W Split"
+    if read_only:
+        msg = "Read-only mode [RO]"
+    if not read_only and buf.path != "" and buf.path does not exist:
         msg = f"New file: {buf.path}"
     imm empty_items: LIST<TEXT> = []
     return EditorState(
         buf: buf,
         tabbar: tb,
-        opts: default_opts(),
+        opts: load_ui_opts(),
+        ext: default_extras(buf.path, read_only),
         row: 0,
         col: 0,
         row_offset: 0,
@@ -80,73 +170,6 @@ pub task state_new_with_tabs(buf: buffer.TextBuffer, tb: tabs.TabBar, rows: NUMB
         pal_items: empty_items,
         pal_sel: 0,
     )
-
-# Clones `st` with an updated `tabbar`.
-task with_tabs(st: EditorState, tb: tabs.TabBar) -> EditorState:
-    return EditorState(
-        buf: st.buf,
-        tabbar: tb,
-        opts: st.opts,
-        row: st.row,
-        col: st.col,
-        row_offset: st.row_offset,
-        col_offset: st.col_offset,
-        rows: st.rows,
-        cols: st.cols,
-        status_msg: st.status_msg,
-        quit_warned: st.quit_warned,
-        should_quit: st.should_quit,
-        prompt_mode: st.prompt_mode,
-        prompt_input: st.prompt_input,
-        last_query: st.last_query,
-        pal_items: st.pal_items,
-        pal_sel: st.pal_sel,
-    )
-
-# Switches active buffer slot by `delta` (-1 previous, +1 next).
-task switch_tab(st: EditorState, delta: NUMBER) -> EditorState:
-    if not tabs.tabs_visible(st.tabbar):
-        return st
-    imm b = st.buf
-    imm saved_tb = tabs.tabs_store_active(
-        st.tabbar,
-        b.path,
-        buffer.buffer_to_text(b),
-        b.dirty,
-        st.row,
-        st.col,
-        st.row_offset,
-        st.col_offset,
-    )
-    imm target_idx = tabs.tabs_step_index(saved_tb, delta)
-    imm next_tb = tabs.tabs_set_active(saved_tb, target_idx)
-    imm next_path = tabs.tabs_text_at(next_tb.paths, target_idx)
-    imm next_text = tabs.tabs_text_at(next_tb.texts, target_idx)
-    imm next_dirty = tabs.tabs_flag_at(next_tb.dirty, target_idx)
-    imm next_row = tabs.tabs_num_at(next_tb.rows, target_idx)
-    imm next_col = tabs.tabs_num_at(next_tb.cols, target_idx)
-    imm next_ro = tabs.tabs_num_at(next_tb.row_offs, target_idx)
-    imm next_co = tabs.tabs_num_at(next_tb.col_offs, target_idx)
-    imm next_buf = buffer.buffer_restore(next_text, next_path, next_dirty)
-    return scroll_to_cursor(EditorState(
-        buf: next_buf,
-        tabbar: next_tb,
-        opts: st.opts,
-        row: next_row,
-        col: next_col,
-        row_offset: next_ro,
-        col_offset: next_co,
-        rows: st.rows,
-        cols: st.cols,
-        status_msg: tabs.tab_display_name(next_path),
-        quit_warned: false,
-        should_quit: false,
-        prompt_mode: PromptMode.None,
-        prompt_input: "",
-        last_query: st.last_query,
-        pal_items: st.pal_items,
-        pal_sel: st.pal_sel,
-    ))
 
 # Number of decimal digits needed to display `n` in the line-number gutter.
 task num_digits(n: NUMBER) -> NUMBER:
@@ -183,10 +206,12 @@ task make_spaces(n: NUMBER) -> TEXT:
         rem -= 1
     return out
 
-# Number of text viewport rows (reserves 1 row for status bar, plus 1 row for tabline when visible).
+# Number of text viewport rows (reserves status bar, tabline if visible, and quickfix if open).
 task text_rows(st: EditorState) -> NUMBER:
+    imm e = st.ext
     imm tab_rows: NUMBER = if tabs.tabs_visible(st.tabbar) then 1 else 0
-    mut r: NUMBER = st.rows - 1 - tab_rows
+    imm qf_rows = qfmod.qf_panel_height(e.qf)
+    mut r: NUMBER = st.rows - 1 - tab_rows - qf_rows
     if r < 1:
         r = 1
     return r
@@ -195,7 +220,8 @@ task text_rows(st: EditorState) -> NUMBER:
 pub task scroll_to_cursor(st: EditorState) -> EditorState:
     imm vrows = text_rows(st)
     imm total = buffer.buffer_line_count(st.buf)
-    imm gw = gutter_width(total)
+    imm o = st.opts
+    imm gw: NUMBER = if o.show_gutter then gutter_width(total) else 0
     mut vcols: NUMBER = st.cols - gw
     if vcols < 1:
         vcols = 1
@@ -218,6 +244,7 @@ pub task scroll_to_cursor(st: EditorState) -> EditorState:
         buf: st.buf,
         tabbar: st.tabbar,
         opts: st.opts,
+        ext: st.ext,
         row: st.row,
         col: st.col,
         row_offset: ro,
@@ -237,11 +264,14 @@ pub task scroll_to_cursor(st: EditorState) -> EditorState:
 # Formats the single status bar line at the bottom of the screen.
 task render_status_bar(st: EditorState) -> TEXT:
     imm b = st.buf
+    imm e = st.ext
     imm file_label: TEXT = if b.path == "" then "[untitled]" else b.path
     imm dirty_mark: TEXT = if b.dirty then " [*]" else ""
+    imm ro_mark: TEXT = if e.read_only then " [RO]" else ""
     imm ln: NUMBER = st.row + 1
-    imm col: NUMBER = st.col + 1
-    imm right: TEXT = f"Ln {ln}, Col {col} "
+    imm cur_line = buffer.buffer_line_at(b, st.row)
+    imm dcol: NUMBER = u8.utf8_display_col(cur_line, st.col) + 1
+    imm right: TEXT = f"Ln {ln}, Col {dcol} "
     mut left: TEXT = ""
     match st.prompt_mode:
         PromptMode.GotoLine -> left = f" Go to line: {st.prompt_input}"
@@ -252,7 +282,7 @@ task render_status_bar(st: EditorState) -> TEXT:
         PromptMode.ReplaceQuery -> left = f" Replace find: {st.prompt_input}"
         PromptMode.ReplaceWith -> left = f" Replace '{st.last_query}' with: {st.prompt_input}"
         PromptMode.ReplaceConfirm -> left = f" '{st.last_query}' -> '{st.prompt_input}' [y:Replace n:Skip a:All Esc:Done]"
-        PromptMode.None -> left = f" {file_label}{dirty_mark}  |  {st.status_msg}"
+        PromptMode.None -> left = f" {file_label}{dirty_mark}{ro_mark}  |  {st.status_msg}"
     imm avail = st.cols - buffer.text_len(right)
     mut ltrim: TEXT = left
     if avail > 0 and buffer.text_len(ltrim) > avail:
@@ -263,11 +293,108 @@ task render_status_bar(st: EditorState) -> TEXT:
     imm filler = make_spaces(gap)
     return f"\x1b[7m{ltrim}{filler}{right}\x1b[0m"
 
+# Renders a subtle vertical color column marker when `color_column` falls inside the viewport.
+task maybe_color_col_mark(st: EditorState, file_row: NUMBER, line: TEXT, vis: TEXT, vcols: NUMBER) -> TEXT:
+    imm o = st.opts
+    if o.color_column <= 0:
+        return vis
+    imm target_vis = o.color_column - st.col_offset
+    if target_vis < 0 or target_vis >= vcols:
+        return vis
+    if buffer.text_len(line) >= o.color_column:
+        return vis
+    imm pad_len = target_vis - buffer.text_len(buffer.text_slice(line, st.col_offset, st.col_offset + vcols))
+    if pad_len < 0 or file_row < 0:
+        return vis
+    imm sp = make_spaces(pad_len)
+    return f"{vis}{sp}\x1b[90m|\x1b[0m"
+
+# Highlights the active match span during ReplaceConfirm or active Shift+Arrow selection.
+task maybe_highlight_line(st: EditorState, file_row: NUMBER, line: TEXT, fallback: TEXT, vcols: NUMBER) -> TEXT:
+    if st.prompt_mode == PromptMode.ReplaceConfirm and buffer.num_eq(file_row, st.row):
+        imm qlen = buffer.text_len(st.last_query)
+        if qlen > 0:
+            imm before = buffer.text_slice(line, st.col_offset, st.col)
+            imm mid = buffer.text_slice(line, st.col, st.col + qlen)
+            imm after = buffer.text_slice(line, st.col + qlen, st.col_offset + vcols)
+            return f"{before}\x1b[7;33m{mid}\x1b[0m{after}"
+    imm e = st.ext
+    if selmod.sel_has_range(e.sel):
+        imm norm = selmod.sel_normalize(e.sel)
+        imm l_len = buffer.text_len(line)
+        imm s_col = selmod.sel_line_start(norm, file_row, l_len)
+        imm e_col = selmod.sel_line_end(norm, file_row, l_len)
+        if s_col >= 0 and e_col > s_col:
+            imm win_end = st.col_offset + vcols
+            imm before = buffer.text_slice(line, st.col_offset, s_col)
+            imm mid = buffer.text_slice(line, s_col, e_col)
+            imm after = buffer.text_slice(line, e_col, win_end)
+            return f"{before}\x1b[7m{mid}\x1b[0m{after}"
+    return maybe_color_col_mark(st, file_row, line, fallback, vcols)
+
+# Formats a single viewport row (gutter, highlighting, selection, color column).
+task format_viewport_row(
+    st: EditorState,
+    file_row: NUMBER,
+    total: NUMBER,
+    digits: NUMBER,
+    vcols: NUMBER,
+    use_hl: FLAG,
+    show_gutter: FLAG,
+) -> TEXT:
+    if file_row < total:
+        imm line = buffer.buffer_line_at(st.buf, file_row)
+        imm o = st.opts
+        imm eff_end: NUMBER = if o.wrap_lines then buffer.text_len(line) else st.col_offset + vcols
+        imm vis_base = if use_hl then syntax.highlight_line_window(line, st.col_offset, eff_end) else buffer.text_slice(line, st.col_offset, eff_end)
+        imm visible = maybe_highlight_line(st, file_row, line, vis_base, vcols)
+        if show_gutter:
+            imm num_str = pad_line_num(file_row + 1, digits)
+            return f"\x1b[90m{num_str} \x1b[0m{visible}\x1b[K\r\n"
+        return f"{visible}\x1b[K\r\n"
+    if show_gutter:
+        imm tilde_pad = make_spaces(digits - 1)
+        return f"\x1b[90m{tilde_pad}~ \x1b[0m\x1b[K\r\n"
+    return "\x1b[90m~\x1b[0m\x1b[K\r\n"
+
+# Renders a minimal split divider overlay when 2-pane split view is active.
+task render_split_divider(st: EditorState, top_offset: NUMBER, vrows: NUMBER) -> TEXT:
+    imm e = st.ext
+    if e.split_mode == splitmod.SplitMode.Single:
+        return ""
+    if e.split_mode == splitmod.SplitMode.Horizontal:
+        imm rect = splitmod.split_pane_rect(e.split_mode, 0, 1, top_offset, st.cols, vrows)
+        imm div_y = rect.y + rect.h
+        imm line = make_spaces(st.cols)
+        return f"\x1b[{div_y};1H\x1b[7m{line}\x1b[0m"
+    imm rect = splitmod.split_pane_rect(e.split_mode, 0, 1, top_offset, st.cols, vrows)
+    imm div_x = rect.x + rect.w
+    mut out: TEXT = ""
+    mut y: NUMBER = 0
+    while y < vrows:
+        imm ry = top_offset + y
+        out = f"{out}\x1b[{ry};{div_x}H\x1b[90m|\x1b[0m"
+        y += 1
+    return out
+
+# Renders the floating command palette overlay near the top row when active.
+task render_active_palette(st: EditorState) -> TEXT:
+    if st.prompt_mode == PromptMode.PaletteFiles:
+        imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
+        imm body = pal.render_palette_overlay(pal.PaletteMode.Files, st.prompt_input, filtered, st.pal_sel, st.cols)
+        return f"\x1b[1;1H{body}"
+    if st.prompt_mode == PromptMode.PaletteCmds:
+        imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
+        imm body = pal.render_palette_overlay(pal.PaletteMode.Commands, st.prompt_input, filtered, st.pal_sel, st.cols)
+        return f"\x1b[1;1H{body}"
+    return ""
+
 # Renders the entire screen into one ANSI string buffer (flicker-free single write).
 pub task render_frame(st: EditorState) -> TEXT:
     imm vrows = text_rows(st)
     imm total = buffer.buffer_line_count(st.buf)
     imm o = st.opts
+    imm e = st.ext
     imm gw: NUMBER = if o.show_gutter then gutter_width(total) else 0
     imm digits: NUMBER = if o.show_gutter then gw - 1 else 0
     mut vcols: NUMBER = st.cols - gw
@@ -296,69 +423,34 @@ pub task render_frame(st: EditorState) -> TEXT:
         frame = f"{frame}{row_txt}"
         y += 1
 
+    imm qf_txt = qfmod.render_quickfix_panel(e.qf, st.cols)
     imm bar = render_status_bar(st)
+    imm div = render_split_divider(st, top_offset, vrows)
+    imm overlay = render_active_palette(st)
     imm cur_r: NUMBER = (st.row - st.row_offset) + top_offset
     imm cur_c: NUMBER = gw + (st.col - st.col_offset) + 1
-    imm overlay = render_active_palette(st)
-    frame = f"{frame}{bar}\x1b[K{overlay}\x1b[{cur_r};{cur_c}H\x1b[?25h"
+    frame = f"{frame}{qf_txt}{bar}\x1b[K{div}{overlay}\x1b[{cur_r};{cur_c}H\x1b[?25h"
     return frame
 
-# Formats a single viewport row (with optional gutter and .chs syntax highlighting).
-task format_viewport_row(
-    st: EditorState,
-    file_row: NUMBER,
-    total: NUMBER,
-    digits: NUMBER,
-    vcols: NUMBER,
-    use_hl: FLAG,
-    show_gutter: FLAG,
-) -> TEXT:
-    if file_row < total:
-        imm line = buffer.buffer_line_at(st.buf, file_row)
-        imm vis_base = if use_hl then syntax.highlight_line_window(line, st.col_offset, st.col_offset + vcols) else buffer.text_slice(line, st.col_offset, st.col_offset + vcols)
-        imm visible = maybe_highlight_match(st, file_row, line, vis_base, vcols)
-        if show_gutter:
-            imm num_str = pad_line_num(file_row + 1, digits)
-            return f"\x1b[90m{num_str} \x1b[0m{visible}\x1b[K\r\n"
-        return f"{visible}\x1b[K\r\n"
-    if show_gutter:
-        imm tilde_pad = make_spaces(digits - 1)
-        return f"\x1b[90m{tilde_pad}~ \x1b[0m\x1b[K\r\n"
-    return "\x1b[90m~\x1b[0m\x1b[K\r\n"
-
-# Renders the floating command palette overlay near the top row when active.
-task render_active_palette(st: EditorState) -> TEXT:
-    if st.prompt_mode == PromptMode.PaletteFiles:
-        imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
-        imm body = pal.render_palette_overlay(pal.PaletteMode.Files, st.prompt_input, filtered, st.pal_sel, st.cols)
-        return f"\x1b[1;1H{body}"
-    if st.prompt_mode == PromptMode.PaletteCmds:
-        imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
-        imm body = pal.render_palette_overlay(pal.PaletteMode.Commands, st.prompt_input, filtered, st.pal_sel, st.cols)
-        return f"\x1b[1;1H{body}"
-    return ""
-
-# Highlights the active match span on screen during interactive ReplaceConfirm mode.
-task maybe_highlight_match(st: EditorState, file_row: NUMBER, line: TEXT, fallback: TEXT, vcols: NUMBER) -> TEXT:
-    if st.prompt_mode != PromptMode.ReplaceConfirm:
-        return fallback
-    if not buffer.num_eq(file_row, st.row):
-        return fallback
-    imm qlen = buffer.text_len(st.last_query)
-    if qlen <= 0:
-        return fallback
-    imm win_end = st.col_offset + vcols
-    imm before = buffer.text_slice(line, st.col_offset, st.col)
-    imm mid = buffer.text_slice(line, st.col, st.col + qlen)
-    imm after = buffer.text_slice(line, st.col + qlen, win_end)
-    return f"{before}\x1b[7;33m{mid}\x1b[0m{after}"
-
-# Helper to update editor state with a buffer edit result.
+# Helper to update editor state with a buffer edit result (clears selection).
 task apply_edit(st: EditorState, res: buffer.EditResult, msg: TEXT) -> EditorState:
+    imm e = st.ext
+    imm next_ext = EditorExtras(
+        sel: selmod.sel_none(),
+        clipboard: e.clipboard,
+        qf: e.qf,
+        read_only: e.read_only,
+        loaded_mtime: e.loaded_mtime,
+        mtime_warned: false,
+        split_mode: e.split_mode,
+        active_pane: e.active_pane,
+        split_pending: false,
+    )
     return scroll_to_cursor(EditorState(
         buf: res.buf,
         tabbar: st.tabbar,
         opts: st.opts,
+        ext: next_ext,
         row: res.row,
         col: res.col,
         row_offset: st.row_offset,
@@ -372,19 +464,32 @@ task apply_edit(st: EditorState, res: buffer.EditResult, msg: TEXT) -> EditorSta
         prompt_input: "",
         last_query: st.last_query,
         pal_items: st.pal_items,
-        pal_sel: st.pal_sel,
+        pal_sel: 0,
     ))
 
-# Moves the cursor to (`new_row`, `new_col`), clamped to valid buffer bounds.
+# Moves cursor to (new_row, new_col), clearing selection.
 task move_cursor(st: EditorState, new_row: NUMBER, new_col: NUMBER) -> EditorState:
     imm total = buffer.buffer_line_count(st.buf)
     imm r = buffer.clamp_num(new_row, 0, total - 1)
     imm line_len = buffer.buffer_line_len(st.buf, r)
     imm c = buffer.clamp_num(new_col, 0, line_len)
+    imm e = st.ext
+    imm next_ext = EditorExtras(
+        sel: selmod.sel_none(),
+        clipboard: e.clipboard,
+        qf: e.qf,
+        read_only: e.read_only,
+        loaded_mtime: e.loaded_mtime,
+        mtime_warned: e.mtime_warned,
+        split_mode: e.split_mode,
+        active_pane: e.active_pane,
+        split_pending: false,
+    )
     return scroll_to_cursor(EditorState(
         buf: st.buf,
         tabbar: st.tabbar,
         opts: st.opts,
+        ext: next_ext,
         row: r,
         col: c,
         row_offset: st.row_offset,
@@ -401,59 +506,134 @@ task move_cursor(st: EditorState, new_row: NUMBER, new_col: NUMBER) -> EditorSta
         pal_sel: st.pal_sel,
     ))
 
-# Handles Ctrl+S atomic save (prompts for filename if buffer is untitled).
-task handle_save(st: EditorState) -> EditorState:
-    imm b = st.buf
-    if b.path == "":
-        return EditorState(
-            buf: st.buf,
-            tabbar: st.tabbar,
-        opts: st.opts,
-            row: st.row,
-            col: st.col,
-            row_offset: st.row_offset,
-            col_offset: st.col_offset,
-            rows: st.rows,
-            cols: st.cols,
-            status_msg: "",
-            quit_warned: false,
-            should_quit: false,
-            prompt_mode: PromptMode.SaveAs,
-            prompt_input: "",
-            last_query: st.last_query,
-        pal_items: st.pal_items,
-        pal_sel: st.pal_sel,
-        )
-    imm saved = buffer.buffer_save(st.buf)
-    imm msg: TEXT = if saved.dirty then "Save failed!" else f"Saved {saved.path}"
-    return EditorState(
-        buf: saved,
+# Extends multi-line selection to (new_row, new_col).
+task extend_selection(st: EditorState, new_row: NUMBER, new_col: NUMBER) -> EditorState:
+    imm total = buffer.buffer_line_count(st.buf)
+    imm r = buffer.clamp_num(new_row, 0, total - 1)
+    imm line_len = buffer.buffer_line_len(st.buf, r)
+    imm c = buffer.clamp_num(new_col, 0, line_len)
+    imm e = st.ext
+    imm next_sel = selmod.sel_extend(e.sel, st.row, st.col, r, c)
+    imm next_ext = EditorExtras(
+        sel: next_sel,
+        clipboard: e.clipboard,
+        qf: e.qf,
+        read_only: e.read_only,
+        loaded_mtime: e.loaded_mtime,
+        mtime_warned: e.mtime_warned,
+        split_mode: e.split_mode,
+        active_pane: e.active_pane,
+        split_pending: false,
+    )
+    return scroll_to_cursor(EditorState(
+        buf: st.buf,
         tabbar: st.tabbar,
         opts: st.opts,
-        row: st.row,
-        col: st.col,
+        ext: next_ext,
+        row: r,
+        col: c,
         row_offset: st.row_offset,
         col_offset: st.col_offset,
         rows: st.rows,
         cols: st.cols,
-        status_msg: msg,
+        status_msg: st.status_msg,
         quit_warned: false,
         should_quit: false,
         prompt_mode: PromptMode.None,
         prompt_input: "",
         last_query: st.last_query,
         pal_items: st.pal_items,
-        pal_sel: st.pal_sel,
+        pal_sel: 0,
+    ))
+
+# UTF-8 aware horizontal navigation.
+task move_left(st: EditorState) -> EditorState:
+    if st.col > 0:
+        imm line = buffer.buffer_line_at(st.buf, st.row)
+        return move_cursor(st, st.row, u8.utf8_prev_col(line, st.col))
+    if st.row > 0:
+        imm prev_len = buffer.buffer_line_len(st.buf, st.row - 1)
+        return move_cursor(st, st.row - 1, prev_len)
+    return st
+
+task move_right(st: EditorState) -> EditorState:
+    imm line = buffer.buffer_line_at(st.buf, st.row)
+    if st.col < buffer.text_len(line):
+        return move_cursor(st, st.row, u8.utf8_next_col(line, st.col))
+    imm total = buffer.buffer_line_count(st.buf)
+    if st.row < total - 1:
+        return move_cursor(st, st.row + 1, 0)
+    return st
+
+# Blocks edits when read-only mode is active.
+task ro_blocked(st: EditorState) -> EditorState:
+    return with_ext(st, st.ext, "Read-only buffer [RO]")
+
+# Handles Ctrl+S atomic save with read-only guard and external mtime conflict detection.
+task handle_save(st: EditorState) -> EditorState:
+    imm e = st.ext
+    if e.read_only:
+        return ro_blocked(st)
+    imm b = st.buf
+    if b.path == "":
+        return enter_prompt(st, PromptMode.SaveAs, "")
+    if not e.mtime_warned and buffer.buffer_mtime_changed(b.path, e.loaded_mtime):
+        imm warn_ext = EditorExtras(
+            sel: e.sel,
+            clipboard: e.clipboard,
+            qf: e.qf,
+            read_only: e.read_only,
+            loaded_mtime: e.loaded_mtime,
+            mtime_warned: true,
+            split_mode: e.split_mode,
+            active_pane: e.active_pane,
+            split_pending: false,
+        )
+        return with_ext(st, warn_ext, "File changed on disk! Press Ctrl+S again to overwrite.")
+    imm saved = buffer.buffer_save(b)
+    if saved.dirty:
+        return with_ext(st, e, "Save failed!")
+    imm ok_ext = EditorExtras(
+        sel: e.sel,
+        clipboard: e.clipboard,
+        qf: e.qf,
+        read_only: e.read_only,
+        loaded_mtime: buffer.buffer_disk_mtime(saved.path),
+        mtime_warned: false,
+        split_mode: e.split_mode,
+        active_pane: e.active_pane,
+        split_pending: false,
+    )
+    return EditorState(
+        buf: saved,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: ok_ext,
+        row: st.row,
+        col: st.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: f"Saved {saved.path}",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
     )
 
-# Handles Ctrl+Q with one-time confirmation if buffer has unsaved changes.
+# Handles Ctrl+Q with one-time dirty confirmation.
 task handle_quit(st: EditorState) -> EditorState:
     imm b = st.buf
     if b.dirty and not st.quit_warned:
         return EditorState(
-            buf: st.buf,
+            buf: b,
             tabbar: st.tabbar,
-        opts: st.opts,
+            opts: st.opts,
+            ext: st.ext,
             row: st.row,
             col: st.col,
             row_offset: st.row_offset,
@@ -466,13 +646,14 @@ task handle_quit(st: EditorState) -> EditorState:
             prompt_mode: PromptMode.None,
             prompt_input: "",
             last_query: st.last_query,
-        pal_items: st.pal_items,
-        pal_sel: st.pal_sel,
+            pal_items: st.pal_items,
+            pal_sel: 0,
         )
     return EditorState(
-        buf: st.buf,
+        buf: b,
         tabbar: st.tabbar,
         opts: st.opts,
+        ext: st.ext,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -486,15 +667,141 @@ task handle_quit(st: EditorState) -> EditorState:
         prompt_input: "",
         last_query: st.last_query,
         pal_items: st.pal_items,
-        pal_sel: st.pal_sel,
+        pal_sel: 0,
     )
 
-# Enters a status-bar prompt mode (GotoLine or Find).
+# Copies active selection into internal clipboard (or quits when no selection is active).
+task handle_ctrl_c(st: EditorState) -> EditorState:
+    imm e = st.ext
+    if not selmod.sel_has_range(e.sel):
+        return handle_quit(st)
+    imm norm = selmod.sel_normalize(e.sel)
+    imm copied = buffer.buffer_extract_range(st.buf, norm.start_row, norm.start_col, norm.end_row, norm.end_col)
+    imm next_ext = EditorExtras(
+        sel: e.sel,
+        clipboard: copied,
+        qf: e.qf,
+        read_only: e.read_only,
+        loaded_mtime: e.loaded_mtime,
+        mtime_warned: e.mtime_warned,
+        split_mode: e.split_mode,
+        active_pane: e.active_pane,
+        split_pending: false,
+    )
+    return with_ext(st, next_ext, "Copied selection")
+
+# Cuts active selection into internal clipboard (recorded for Undo).
+task handle_ctrl_x(st: EditorState) -> EditorState:
+    imm e = st.ext
+    if e.read_only:
+        return ro_blocked(st)
+    if not selmod.sel_has_range(e.sel):
+        return st
+    imm norm = selmod.sel_normalize(e.sel)
+    imm copied = buffer.buffer_extract_range(st.buf, norm.start_row, norm.start_col, norm.end_row, norm.end_col)
+    imm res = buffer.buffer_delete_range(st.buf, norm.start_row, norm.start_col, norm.end_row, norm.end_col)
+    imm next_ext = EditorExtras(
+        sel: selmod.sel_none(),
+        clipboard: copied,
+        qf: e.qf,
+        read_only: e.read_only,
+        loaded_mtime: e.loaded_mtime,
+        mtime_warned: false,
+        split_mode: e.split_mode,
+        active_pane: e.active_pane,
+        split_pending: false,
+    )
+    return scroll_to_cursor(EditorState(
+        buf: res.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: next_ext,
+        row: res.row,
+        col: res.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: "Cut selection",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    ))
+
+# Pastes internal clipboard at cursor (recorded for Undo).
+task handle_ctrl_v(st: EditorState) -> EditorState:
+    imm e = st.ext
+    if e.read_only:
+        return ro_blocked(st)
+    if e.clipboard == "":
+        return st
+    return apply_edit(st, buffer.buffer_insert_char(st.buf, st.row, st.col, e.clipboard), "Pasted")
+
+# Runs integrated `chant check` on the active file and opens the bottom quickfix panel.
+task handle_run_check(st: EditorState) -> EditorState:
+    imm b = st.buf
+    if b.path == "":
+        return with_ext(st, st.ext, "Save file before running chant check")
+    imm qf = qfmod.qf_run_chant_check(b.path)
+    imm e = st.ext
+    imm next_ext = EditorExtras(
+        sel: e.sel,
+        clipboard: e.clipboard,
+        qf: qf,
+        read_only: e.read_only,
+        loaded_mtime: e.loaded_mtime,
+        mtime_warned: e.mtime_warned,
+        split_mode: e.split_mode,
+        active_pane: e.active_pane,
+        split_pending: false,
+    )
+    imm count = qfmod.qf_count(qf)
+    imm msg: TEXT = if count > 0 then f"{count} diagnostic(s) (Esc closes)" else "chant check OK"
+    return with_ext(st, next_ext, msg)
+
+# Handles Ctrl+W prefix for split view commands (`v`, `s`, `w`, `q`).
+task handle_split_cmd(st: EditorState, ch: TEXT) -> EditorState:
+    imm e = st.ext
+    imm next_mode = next_split_mode(e.split_mode, ch)
+    imm next_pane = next_split_pane(e.active_pane, ch)
+    imm msg: TEXT = if ch == "v" or ch == "s" or ch == "w" or ch == "q" then "" else "Split cancelled"
+    imm next_ext = EditorExtras(
+        sel: e.sel,
+        clipboard: e.clipboard,
+        qf: e.qf,
+        read_only: e.read_only,
+        loaded_mtime: e.loaded_mtime,
+        mtime_warned: e.mtime_warned,
+        split_mode: next_mode,
+        active_pane: next_pane,
+        split_pending: false,
+    )
+    return with_ext(st, next_ext, msg)
+
+task next_split_mode(cur: splitmod.SplitMode, ch: TEXT) -> splitmod.SplitMode:
+    match ch:
+        "v" -> return splitmod.SplitMode.Vertical
+        "s" -> return splitmod.SplitMode.Horizontal
+        "q" -> return splitmod.SplitMode.Single
+        _ -> return cur
+
+task next_split_pane(cur: NUMBER, ch: TEXT) -> NUMBER:
+    if ch != "w":
+        return cur
+    if cur < 0.5:
+        return 1
+    return 0
+
 task enter_prompt(st: EditorState, mode: PromptMode, initial: TEXT) -> EditorState:
     return EditorState(
         buf: st.buf,
         tabbar: st.tabbar,
         opts: st.opts,
+        ext: st.ext,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -508,32 +815,12 @@ task enter_prompt(st: EditorState, mode: PromptMode, initial: TEXT) -> EditorSta
         prompt_input: initial,
         last_query: st.last_query,
         pal_items: st.pal_items,
-        pal_sel: st.pal_sel,
+        pal_sel: 0,
     )
 
-# Cancels the active prompt mode.
 task cancel_prompt(st: EditorState) -> EditorState:
-    return EditorState(
-        buf: st.buf,
-        tabbar: st.tabbar,
-        opts: st.opts,
-        row: st.row,
-        col: st.col,
-        row_offset: st.row_offset,
-        col_offset: st.col_offset,
-        rows: st.rows,
-        cols: st.cols,
-        status_msg: "Cancelled",
-        quit_warned: false,
-        should_quit: false,
-        prompt_mode: PromptMode.None,
-        prompt_input: "",
-        last_query: st.last_query,
-        pal_items: st.pal_items,
-        pal_sel: st.pal_sel,
-    )
+    return with_opts_and_close(st, st.opts, "Cancelled")
 
-# Executes the active prompt input on Enter.
 task submit_prompt(st: EditorState) -> EditorState:
     match st.prompt_mode:
         PromptMode.GotoLine -> return submit_goto_line(st)
@@ -546,7 +833,235 @@ task submit_prompt(st: EditorState) -> EditorState:
         PromptMode.ReplaceConfirm -> return st
         PromptMode.None -> return st
 
-# Step 1 of Search & Replace: store query and prompt for replacement string.
+task submit_goto_line(st: EditorState) -> EditorState:
+    imm raw_in = st.prompt_input
+    to number raw_in = target_ln or:
+        return EditorState(
+            buf: st.buf,
+            tabbar: st.tabbar,
+            opts: st.opts,
+            ext: st.ext,
+            row: st.row,
+            col: st.col,
+            row_offset: st.row_offset,
+            col_offset: st.col_offset,
+            rows: st.rows,
+            cols: st.cols,
+            status_msg: "Invalid line number",
+            quit_warned: false,
+            should_quit: false,
+            prompt_mode: PromptMode.None,
+            prompt_input: "",
+            last_query: st.last_query,
+            pal_items: st.pal_items,
+            pal_sel: 0,
+        )
+    imm total = buffer.buffer_line_count(st.buf)
+    imm dest = buffer.clamp_num(target_ln - 1, 0, total - 1)
+    return scroll_to_cursor(EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: st.ext,
+        row: dest,
+        col: 0,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: f"Line {dest + 1}",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    ))
+
+task submit_find(st: EditorState) -> EditorState:
+    imm q = st.prompt_input
+    if q == "":
+        return cancel_prompt(st)
+    imm hit = buffer.buffer_find_forward(st.buf, q, st.row, st.col + 1)
+    if not hit.found:
+        return EditorState(
+            buf: st.buf,
+            tabbar: st.tabbar,
+            opts: st.opts,
+            ext: st.ext,
+            row: st.row,
+            col: st.col,
+            row_offset: st.row_offset,
+            col_offset: st.col_offset,
+            rows: st.rows,
+            cols: st.cols,
+            status_msg: f"Not found: {q}",
+            quit_warned: false,
+            should_quit: false,
+            prompt_mode: PromptMode.None,
+            prompt_input: "",
+            last_query: st.last_query,
+            pal_items: st.pal_items,
+            pal_sel: 0,
+        )
+    return scroll_to_cursor(EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: st.ext,
+        row: hit.row,
+        col: hit.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: f"Found: {q}",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: q,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    ))
+
+task submit_save_as(st: EditorState) -> EditorState:
+    imm target = trim st.prompt_input
+    if target == "":
+        return cancel_prompt(st)
+    imm named = buffer.buffer_with_path(st.buf, target)
+    imm saved = buffer.buffer_save(named)
+    imm msg: TEXT = if saved.dirty then "Save failed!" else f"Saved {saved.path}"
+    return EditorState(
+        buf: saved,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: st.ext,
+        row: st.row,
+        col: st.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: msg,
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    )
+
+task submit_palette_file(st: EditorState) -> EditorState:
+    imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
+    imm chosen = pal.palette_item_at(filtered, st.pal_sel)
+    if chosen == "":
+        return cancel_prompt(st)
+    imm b = st.buf
+    imm saved_tb = tabs.tabs_store_active(
+        st.tabbar,
+        b.path,
+        buffer.buffer_to_text(b),
+        b.dirty,
+        st.row,
+        st.col,
+        st.row_offset,
+        st.col_offset,
+    )
+    imm loaded = buffer.buffer_load(chosen)
+    imm next_tb0 = tabs.tabs_add(saved_tb, loaded.path, buffer.buffer_to_text(loaded))
+    imm next_tb = tabs.tabs_set_active(next_tb0, tabs.tabs_count(next_tb0) - 1)
+    imm e = st.ext
+    return EditorState(
+        buf: loaded,
+        tabbar: next_tb,
+        opts: st.opts,
+        ext: default_extras(loaded.path, e.read_only),
+        row: 0,
+        col: 0,
+        row_offset: 0,
+        col_offset: 0,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: f"Opened {chosen}",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    )
+
+task submit_palette_cmd(st: EditorState) -> EditorState:
+    imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
+    imm chosen = pal.palette_item_at(filtered, st.pal_sel)
+    match chosen:
+        "Toggle Line Numbers" -> return toggle_gutter_cmd(st)
+        "Toggle Wrap" -> return toggle_wrap_cmd(st)
+        "Switch Line Ending LF/CRLF" -> return toggle_crlf_cmd(st)
+        "Reload File" -> return reload_file_cmd(st)
+        "Run chant check" -> return handle_run_check(st)
+        _ -> return cancel_prompt(st)
+
+task toggle_gutter_cmd(st: EditorState) -> EditorState:
+    imm o = st.opts
+    imm next_opts = UiOpts(show_gutter: not o.show_gutter, wrap_lines: o.wrap_lines, crlf_mode: o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column)
+    imm msg: TEXT = if next_opts.show_gutter then "Line numbers ON" else "Line numbers OFF"
+    return with_opts_and_close(st, next_opts, msg)
+
+task toggle_wrap_cmd(st: EditorState) -> EditorState:
+    imm o = st.opts
+    imm next_opts = UiOpts(show_gutter: o.show_gutter, wrap_lines: not o.wrap_lines, crlf_mode: o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column)
+    imm msg: TEXT = if next_opts.wrap_lines then "Wrap ON" else "Wrap OFF"
+    return with_opts_and_close(st, next_opts, msg)
+
+task toggle_crlf_cmd(st: EditorState) -> EditorState:
+    imm o = st.opts
+    imm next_opts = UiOpts(show_gutter: o.show_gutter, wrap_lines: o.wrap_lines, crlf_mode: not o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column)
+    imm msg: TEXT = if next_opts.crlf_mode then "Line ending: CRLF" else "Line ending: LF"
+    return with_opts_and_close(st, next_opts, msg)
+
+task reload_file_cmd(st: EditorState) -> EditorState:
+    imm b = st.buf
+    if b.path == "":
+        return cancel_prompt(st)
+    imm reloaded = buffer.buffer_load(b.path)
+    imm e = st.ext
+    imm next_ext = EditorExtras(
+        sel: selmod.sel_none(),
+        clipboard: e.clipboard,
+        qf: e.qf,
+        read_only: e.read_only,
+        loaded_mtime: buffer.buffer_disk_mtime(b.path),
+        mtime_warned: false,
+        split_mode: e.split_mode,
+        active_pane: e.active_pane,
+        split_pending: false,
+    )
+    return scroll_to_cursor(EditorState(
+        buf: reloaded,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: next_ext,
+        row: st.row,
+        col: st.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: f"Reloaded {b.path}",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    ))
+
 task submit_replace_query(st: EditorState) -> EditorState:
     imm q = st.prompt_input
     if q == "":
@@ -555,6 +1070,7 @@ task submit_replace_query(st: EditorState) -> EditorState:
         buf: st.buf,
         tabbar: st.tabbar,
         opts: st.opts,
+        ext: st.ext,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -571,7 +1087,6 @@ task submit_replace_query(st: EditorState) -> EditorState:
         pal_sel: 0,
     )
 
-# Step 2 of Search & Replace: jump to first match and show interactive confirmation bar.
 task submit_replace_with(st: EditorState) -> EditorState:
     imm repl = st.prompt_input
     imm hit = buffer.buffer_find_forward(st.buf, st.last_query, st.row, st.col)
@@ -580,6 +1095,7 @@ task submit_replace_with(st: EditorState) -> EditorState:
             buf: st.buf,
             tabbar: st.tabbar,
             opts: st.opts,
+            ext: st.ext,
             row: st.row,
             col: st.col,
             row_offset: st.row_offset,
@@ -595,34 +1111,34 @@ task submit_replace_with(st: EditorState) -> EditorState:
             pal_items: st.pal_items,
             pal_sel: 0,
         )
-    else:
-        return scroll_to_cursor(EditorState(
-            buf: st.buf,
-            tabbar: st.tabbar,
-            opts: st.opts,
-            row: hit.row,
-            col: hit.col,
-            row_offset: st.row_offset,
-            col_offset: st.col_offset,
-            rows: st.rows,
-            cols: st.cols,
-            status_msg: "",
-            quit_warned: false,
-            should_quit: false,
-            prompt_mode: PromptMode.ReplaceConfirm,
-            prompt_input: repl,
-            last_query: st.last_query,
-            pal_items: st.pal_items,
-            pal_sel: 0,
-        ))
+    return scroll_to_cursor(EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: st.ext,
+        row: hit.row,
+        col: hit.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: "",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.ReplaceConfirm,
+        prompt_input: repl,
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    ))
 
-# Handles single-key actions during interactive ReplaceConfirm (`y` replace, `n` skip, `a` all).
 task handle_replace_confirm_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
     if ev.kind == term.KeyKind.Esc or ev.kind == term.KeyKind.CtrlC:
         return EditorState(
             buf: st.buf,
             tabbar: st.tabbar,
             opts: st.opts,
+            ext: st.ext,
             row: st.row,
             col: st.col,
             row_offset: st.row_offset,
@@ -638,10 +1154,6 @@ task handle_replace_confirm_key(st: EditorState, ev: term.KeyEvent) -> EditorSta
             pal_items: st.pal_items,
             pal_sel: 0,
         )
-    else:
-        return dispatch_replace_confirm_char(st, ev)
-
-task dispatch_replace_confirm_char(st: EditorState, ev: term.KeyEvent) -> EditorState:
     if ev.kind != term.KeyKind.Char:
         return st
     match ev.ch:
@@ -656,29 +1168,12 @@ task replace_next_match(st: EditorState) -> EditorState:
     imm res = buffer.buffer_replace_at(st.buf, st.row, st.col, qlen, repl)
     imm next_hit = buffer.buffer_find_forward(res.buf, st.last_query, res.row, res.col)
     if not next_hit.found:
-        return scroll_to_cursor(EditorState(
-            buf: res.buf,
-            tabbar: st.tabbar,
-            opts: st.opts,
-            row: res.row,
-            col: res.col,
-            row_offset: st.row_offset,
-            col_offset: st.col_offset,
-            rows: st.rows,
-            cols: st.cols,
-            status_msg: "Replaced last match",
-            quit_warned: false,
-            should_quit: false,
-            prompt_mode: PromptMode.None,
-            prompt_input: "",
-            last_query: st.last_query,
-            pal_items: st.pal_items,
-            pal_sel: 0,
-        ))
+        return apply_edit(st, res, "Replaced last match")
     return scroll_to_cursor(EditorState(
         buf: res.buf,
         tabbar: st.tabbar,
         opts: st.opts,
+        ext: st.ext,
         row: next_hit.row,
         col: next_hit.col,
         row_offset: st.row_offset,
@@ -702,6 +1197,7 @@ task skip_to_next_match(st: EditorState) -> EditorState:
             buf: st.buf,
             tabbar: st.tabbar,
             opts: st.opts,
+            ext: st.ext,
             row: st.row,
             col: st.col,
             row_offset: st.row_offset,
@@ -717,179 +1213,43 @@ task skip_to_next_match(st: EditorState) -> EditorState:
             pal_items: st.pal_items,
             pal_sel: 0,
         )
-    else:
-        return scroll_to_cursor(EditorState(
-            buf: st.buf,
-            tabbar: st.tabbar,
-            opts: st.opts,
-            row: hit.row,
-            col: hit.col,
-            row_offset: st.row_offset,
-            col_offset: st.col_offset,
-            rows: st.rows,
-            cols: st.cols,
-            status_msg: "",
-            quit_warned: false,
-            should_quit: false,
-            prompt_mode: PromptMode.ReplaceConfirm,
-            prompt_input: st.prompt_input,
-            last_query: st.last_query,
-            pal_items: st.pal_items,
-            pal_sel: 0,
-        ))
+    return scroll_to_cursor(EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: st.ext,
+        row: hit.row,
+        col: hit.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: "",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.ReplaceConfirm,
+        prompt_input: st.prompt_input,
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    ))
 
 task replace_all_matches(st: EditorState) -> EditorState:
     imm res = buffer.buffer_replace_all(st.buf, st.last_query, st.prompt_input)
-    return scroll_to_cursor(EditorState(
-        buf: res.buf,
-        tabbar: st.tabbar,
-        opts: st.opts,
-        row: res.row,
-        col: res.col,
-        row_offset: st.row_offset,
-        col_offset: st.col_offset,
-        rows: st.rows,
-        cols: st.cols,
-        status_msg: f"Replaced all '{st.last_query}'",
-        quit_warned: false,
-        should_quit: false,
-        prompt_mode: PromptMode.None,
-        prompt_input: "",
-        last_query: st.last_query,
-        pal_items: st.pal_items,
-        pal_sel: 0,
-    ))
+    return apply_edit(st, res, f"Replaced all '{st.last_query}'")
 
-# Opens the file selected in the Quick Switcher (adds a new tab or switches to existing).
-task submit_palette_file(st: EditorState) -> EditorState:
-    imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
-    imm chosen = pal.palette_item_at(filtered, st.pal_sel)
-    if chosen == "":
-        return cancel_prompt(st)
-    imm b = st.buf
-    imm saved_tb = tabs.tabs_store_active(
-        st.tabbar,
-        b.path,
-        buffer.buffer_to_text(b),
-        b.dirty,
-        st.row,
-        st.col,
-        st.row_offset,
-        st.col_offset,
-    )
-    imm loaded = buffer.buffer_load(chosen)
-    imm next_tb0 = tabs.tabs_add(saved_tb, loaded.path, buffer.buffer_to_text(loaded))
-    imm next_idx = tabs.tabs_count(next_tb0) - 1
-    imm next_tb = tabs.tabs_set_active(next_tb0, next_idx)
-    return EditorState(
-        buf: loaded,
-        tabbar: next_tb,
-        opts: st.opts,
-        row: 0,
-        col: 0,
-        row_offset: 0,
-        col_offset: 0,
-        rows: st.rows,
-        cols: st.cols,
-        status_msg: f"Opened {chosen}",
-        quit_warned: false,
-        should_quit: false,
-        prompt_mode: PromptMode.None,
-        prompt_input: "",
-        last_query: st.last_query,
-        pal_items: st.pal_items,
-        pal_sel: 0,
-    )
-
-# Executes the selected internal Command Palette action.
-task submit_palette_cmd(st: EditorState) -> EditorState:
-    imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
-    imm chosen = pal.palette_item_at(filtered, st.pal_sel)
-    match chosen:
-        "Toggle Line Numbers" -> return toggle_gutter_cmd(st)
-        "Toggle Wrap" -> return toggle_wrap_cmd(st)
-        "Switch Line Ending LF/CRLF" -> return toggle_crlf_cmd(st)
-        "Reload File" -> return reload_file_cmd(st)
-        _ -> return cancel_prompt(st)
-
-task toggle_gutter_cmd(st: EditorState) -> EditorState:
-    imm o = st.opts
-    imm next_opts = UiOpts(show_gutter: not o.show_gutter, wrap_lines: o.wrap_lines, crlf_mode: o.crlf_mode)
-    imm msg: TEXT = if next_opts.show_gutter then "Line numbers ON" else "Line numbers OFF"
-    return with_opts_and_close(st, next_opts, msg)
-
-task toggle_wrap_cmd(st: EditorState) -> EditorState:
-    imm o = st.opts
-    imm next_opts = UiOpts(show_gutter: o.show_gutter, wrap_lines: not o.wrap_lines, crlf_mode: o.crlf_mode)
-    imm msg: TEXT = if next_opts.wrap_lines then "Wrap ON" else "Wrap OFF"
-    return with_opts_and_close(st, next_opts, msg)
-
-task toggle_crlf_cmd(st: EditorState) -> EditorState:
-    imm o = st.opts
-    imm next_opts = UiOpts(show_gutter: o.show_gutter, wrap_lines: o.wrap_lines, crlf_mode: not o.crlf_mode)
-    imm msg: TEXT = if next_opts.crlf_mode then "Line ending: CRLF" else "Line ending: LF"
-    return with_opts_and_close(st, next_opts, msg)
-
-task reload_file_cmd(st: EditorState) -> EditorState:
-    imm b = st.buf
-    if b.path == "":
-        return cancel_prompt(st)
-    imm reloaded = buffer.buffer_load(b.path)
-    return scroll_to_cursor(EditorState(
-        buf: reloaded,
-        tabbar: st.tabbar,
-        opts: st.opts,
-        row: st.row,
-        col: st.col,
-        row_offset: st.row_offset,
-        col_offset: st.col_offset,
-        rows: st.rows,
-        cols: st.cols,
-        status_msg: f"Reloaded {b.path}",
-        quit_warned: false,
-        should_quit: false,
-        prompt_mode: PromptMode.None,
-        prompt_input: "",
-        last_query: st.last_query,
-        pal_items: st.pal_items,
-        pal_sel: 0,
-    ))
-
-# Helper to apply updated UiOpts and close the palette overlay.
-task with_opts_and_close(st: EditorState, next_opts: UiOpts, msg: TEXT) -> EditorState:
-    return EditorState(
-        buf: st.buf,
-        tabbar: st.tabbar,
-        opts: next_opts,
-        row: st.row,
-        col: st.col,
-        row_offset: st.row_offset,
-        col_offset: st.col_offset,
-        rows: st.rows,
-        cols: st.cols,
-        status_msg: msg,
-        quit_warned: false,
-        should_quit: false,
-        prompt_mode: PromptMode.None,
-        prompt_input: "",
-        last_query: st.last_query,
-        pal_items: st.pal_items,
-        pal_sel: 0,
-    )
-
-# Loads item candidates for the requested palette mode.
 task load_palette_items(mode: PromptMode) -> LIST<TEXT>:
     if mode == PromptMode.PaletteCmds:
         return pal.palette_commands()
     return pal.scan_project_files()
 
-# Opens the file Quick Switcher (Ctrl+P) or internal Command Palette (Alt+P / Ctrl+Shift+P).
 task open_palette(st: EditorState, mode: PromptMode) -> EditorState:
     imm items = load_palette_items(mode)
     return EditorState(
         buf: st.buf,
         tabbar: st.tabbar,
         opts: st.opts,
+        ext: st.ext,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -906,11 +1266,9 @@ task open_palette(st: EditorState, mode: PromptMode) -> EditorState:
         pal_sel: 0,
     )
 
-# Moves selection cursor inside the active palette overlay.
 task move_palette_sel(st: EditorState, delta: NUMBER) -> EditorState:
     imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
-    imm total = count of filtered
-    mut max_shown: NUMBER = total
+    mut max_shown: NUMBER = count of filtered
     if max_shown > 6:
         max_shown = 6
     if max_shown <= 0:
@@ -924,6 +1282,7 @@ task move_palette_sel(st: EditorState, delta: NUMBER) -> EditorState:
         buf: st.buf,
         tabbar: st.tabbar,
         opts: st.opts,
+        ext: st.ext,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -940,126 +1299,6 @@ task move_palette_sel(st: EditorState, delta: NUMBER) -> EditorState:
         pal_sel: next_sel,
     )
 
-# Parses a 1-based line number from prompt input and jumps to it.
-task submit_goto_line(st: EditorState) -> EditorState:
-    imm raw_in: TEXT = st.prompt_input
-    to number raw_in = target_ln or:
-        return EditorState(
-            buf: st.buf,
-            tabbar: st.tabbar,
-        opts: st.opts,
-            row: st.row,
-            col: st.col,
-            row_offset: st.row_offset,
-            col_offset: st.col_offset,
-            rows: st.rows,
-            cols: st.cols,
-            status_msg: "Invalid line number",
-            quit_warned: false,
-            should_quit: false,
-            prompt_mode: PromptMode.None,
-            prompt_input: "",
-            last_query: st.last_query,
-        pal_items: st.pal_items,
-        pal_sel: st.pal_sel,
-        )
-    imm total = buffer.buffer_line_count(st.buf)
-    imm dest = buffer.clamp_num(target_ln - 1, 0, total - 1)
-    return scroll_to_cursor(EditorState(
-        buf: st.buf,
-        tabbar: st.tabbar,
-        opts: st.opts,
-        row: dest,
-        col: 0,
-        row_offset: st.row_offset,
-        col_offset: st.col_offset,
-        rows: st.rows,
-        cols: st.cols,
-        status_msg: f"Line {dest + 1}",
-        quit_warned: false,
-        should_quit: false,
-        prompt_mode: PromptMode.None,
-        prompt_input: "",
-        last_query: st.last_query,
-        pal_items: st.pal_items,
-        pal_sel: st.pal_sel,
-    ))
-
-# Performs a forward wrap-around substring search for the prompt query.
-task submit_find(st: EditorState) -> EditorState:
-    imm q: TEXT = st.prompt_input
-    if q == "":
-        return cancel_prompt(st)
-    imm hit = buffer.buffer_find_forward(st.buf, q, st.row, st.col + 1)
-    if not hit.found:
-        return EditorState(
-            buf: st.buf,
-            tabbar: st.tabbar,
-        opts: st.opts,
-            row: st.row,
-            col: st.col,
-            row_offset: st.row_offset,
-            col_offset: st.col_offset,
-            rows: st.rows,
-            cols: st.cols,
-            status_msg: f"Not found: {q}",
-            quit_warned: false,
-            should_quit: false,
-            prompt_mode: PromptMode.None,
-            prompt_input: "",
-            last_query: q,
-        pal_items: st.pal_items,
-        pal_sel: st.pal_sel,
-        )
-    return scroll_to_cursor(EditorState(
-        buf: st.buf,
-        tabbar: st.tabbar,
-        opts: st.opts,
-        row: hit.row,
-        col: hit.col,
-        row_offset: st.row_offset,
-        col_offset: st.col_offset,
-        rows: st.rows,
-        cols: st.cols,
-        status_msg: f"Found: {q}",
-        quit_warned: false,
-        should_quit: false,
-        prompt_mode: PromptMode.None,
-        prompt_input: "",
-        last_query: q,
-        pal_items: st.pal_items,
-        pal_sel: st.pal_sel,
-    ))
-
-# Assigns a path to an untitled buffer and saves it atomically.
-task submit_save_as(st: EditorState) -> EditorState:
-    imm target: TEXT = trim st.prompt_input
-    if target == "":
-        return cancel_prompt(st)
-    imm named = buffer.buffer_with_path(st.buf, target)
-    imm saved = buffer.buffer_save(named)
-    imm msg: TEXT = if saved.dirty then "Save failed!" else f"Saved {saved.path}"
-    return EditorState(
-        buf: saved,
-        tabbar: st.tabbar,
-        opts: st.opts,
-        row: st.row,
-        col: st.col,
-        row_offset: st.row_offset,
-        col_offset: st.col_offset,
-        rows: st.rows,
-        cols: st.cols,
-        status_msg: msg,
-        quit_warned: false,
-        should_quit: false,
-        prompt_mode: PromptMode.None,
-        prompt_input: "",
-        last_query: st.last_query,
-        pal_items: st.pal_items,
-        pal_sel: st.pal_sel,
-    )
-
-# Handles key input when a status-bar prompt or palette overlay is active.
 task handle_prompt_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
     match ev.kind:
         term.KeyKind.Esc -> return cancel_prompt(st)
@@ -1071,7 +1310,6 @@ task handle_prompt_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.Char -> return prompt_append(st, ev.ch)
         _ -> return st
 
-# Removes one byte from prompt input.
 task prompt_backspace(st: EditorState) -> EditorState:
     imm n = buffer.text_len(st.prompt_input)
     imm next_in: TEXT = if n > 0 then buffer.text_slice(st.prompt_input, 0, n - 1) else ""
@@ -1079,6 +1317,7 @@ task prompt_backspace(st: EditorState) -> EditorState:
         buf: st.buf,
         tabbar: st.tabbar,
         opts: st.opts,
+        ext: st.ext,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -1092,16 +1331,16 @@ task prompt_backspace(st: EditorState) -> EditorState:
         prompt_input: next_in,
         last_query: st.last_query,
         pal_items: st.pal_items,
-        pal_sel: st.pal_sel,
+        pal_sel: 0,
     )
 
-# Appends a printable character to prompt input.
 task prompt_append(st: EditorState, ch: TEXT) -> EditorState:
     imm next_in: TEXT = f"{st.prompt_input}{ch}"
     return EditorState(
         buf: st.buf,
         tabbar: st.tabbar,
         opts: st.opts,
+        ext: st.ext,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -1115,8 +1354,83 @@ task prompt_append(st: EditorState, ch: TEXT) -> EditorState:
         prompt_input: next_in,
         last_query: st.last_query,
         pal_items: st.pal_items,
-        pal_sel: st.pal_sel,
+        pal_sel: 0,
     )
+
+# Handles navigation inside an open Quickfix panel (`Up`, `Down`, `Enter`, `Esc`).
+task handle_quickfix_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
+    imm e = st.ext
+    if ev.kind == term.KeyKind.Esc:
+        imm next_ext = EditorExtras(
+            sel: e.sel,
+            clipboard: e.clipboard,
+            qf: qfmod.qf_close(e.qf),
+            read_only: e.read_only,
+            loaded_mtime: e.loaded_mtime,
+            mtime_warned: e.mtime_warned,
+            split_mode: e.split_mode,
+            active_pane: e.active_pane,
+            split_pending: false,
+        )
+        return with_ext(st, next_ext, "Quickfix closed")
+    if ev.kind == term.KeyKind.Up:
+        imm next_ext = EditorExtras(
+            sel: e.sel,
+            clipboard: e.clipboard,
+            qf: qfmod.qf_step(e.qf, -1),
+            read_only: e.read_only,
+            loaded_mtime: e.loaded_mtime,
+            mtime_warned: e.mtime_warned,
+            split_mode: e.split_mode,
+            active_pane: e.active_pane,
+            split_pending: false,
+        )
+        return with_ext(st, next_ext, st.status_msg)
+    if ev.kind == term.KeyKind.Down:
+        imm next_ext = EditorExtras(
+            sel: e.sel,
+            clipboard: e.clipboard,
+            qf: qfmod.qf_step(e.qf, 1),
+            read_only: e.read_only,
+            loaded_mtime: e.loaded_mtime,
+            mtime_warned: e.mtime_warned,
+            split_mode: e.split_mode,
+            active_pane: e.active_pane,
+            split_pending: false,
+        )
+        return with_ext(st, next_ext, st.status_msg)
+    if ev.kind == term.KeyKind.Enter:
+        imm qf = e.qf
+        imm ln = qfmod.qf_num_at(qf.lines, qf.selected)
+        imm cl = qfmod.qf_num_at(qf.cols, qf.selected)
+        imm msg = qfmod.qf_text_at(qf.msgs, qf.selected)
+        return move_cursor_with_msg(st, ln - 1, cl - 1, msg)
+    return handle_normal_key_inner(st, ev)
+
+task move_cursor_with_msg(st: EditorState, new_row: NUMBER, new_col: NUMBER, msg: TEXT) -> EditorState:
+    imm total = buffer.buffer_line_count(st.buf)
+    imm r = buffer.clamp_num(new_row, 0, total - 1)
+    imm c = buffer.clamp_num(new_col, 0, buffer.buffer_line_len(st.buf, r))
+    return scroll_to_cursor(EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: st.ext,
+        row: r,
+        col: c,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: msg,
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    ))
 
 # Applies a terminal resize event to editor dimensions.
 pub task apply_resize(st: EditorState) -> EditorState:
@@ -1125,6 +1439,7 @@ pub task apply_resize(st: EditorState) -> EditorState:
         buf: st.buf,
         tabbar: st.tabbar,
         opts: st.opts,
+        ext: st.ext,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -1141,23 +1456,63 @@ pub task apply_resize(st: EditorState) -> EditorState:
         pal_sel: st.pal_sel,
     ))
 
-# Moves cursor horizontally by `delta`, wrapping across line boundaries cleanly.
-task move_left(st: EditorState) -> EditorState:
-    if st.col > 0:
-        return move_cursor(st, st.row, st.col - 1)
-    if st.row > 0:
-        imm prev_len = buffer.buffer_line_len(st.buf, st.row - 1)
-        return move_cursor(st, st.row - 1, prev_len)
-    return st
-
-task move_right(st: EditorState) -> EditorState:
-    imm line_len = buffer.buffer_line_len(st.buf, st.row)
-    if st.col < line_len:
-        return move_cursor(st, st.row, st.col + 1)
-    imm total = buffer.buffer_line_count(st.buf)
-    if st.row < total - 1:
-        return move_cursor(st, st.row + 1, 0)
-    return st
+# Switches active buffer slot by `delta` (-1 previous, +1 next).
+task switch_tab(st: EditorState, delta: NUMBER) -> EditorState:
+    if not tabs.tabs_visible(st.tabbar):
+        return st
+    imm b = st.buf
+    imm saved_tb = tabs.tabs_store_active(
+        st.tabbar,
+        b.path,
+        buffer.buffer_to_text(b),
+        b.dirty,
+        st.row,
+        st.col,
+        st.row_offset,
+        st.col_offset,
+    )
+    imm target_idx = tabs.tabs_step_index(saved_tb, delta)
+    imm next_tb = tabs.tabs_set_active(saved_tb, target_idx)
+    imm next_path = tabs.tabs_text_at(next_tb.paths, target_idx)
+    imm next_text = tabs.tabs_text_at(next_tb.texts, target_idx)
+    imm next_dirty = tabs.tabs_flag_at(next_tb.dirty, target_idx)
+    imm next_row = tabs.tabs_num_at(next_tb.rows, target_idx)
+    imm next_col = tabs.tabs_num_at(next_tb.cols, target_idx)
+    imm next_ro = tabs.tabs_num_at(next_tb.row_offs, target_idx)
+    imm next_co = tabs.tabs_num_at(next_tb.col_offs, target_idx)
+    imm next_buf = buffer.buffer_restore(next_text, next_path, next_dirty)
+    imm e = st.ext
+    imm next_ext = EditorExtras(
+        sel: selmod.sel_none(),
+        clipboard: e.clipboard,
+        qf: e.qf,
+        read_only: e.read_only,
+        loaded_mtime: buffer.buffer_disk_mtime(next_path),
+        mtime_warned: false,
+        split_mode: e.split_mode,
+        active_pane: e.active_pane,
+        split_pending: false,
+    )
+    return scroll_to_cursor(EditorState(
+        buf: next_buf,
+        tabbar: next_tb,
+        opts: st.opts,
+        ext: next_ext,
+        row: next_row,
+        col: next_col,
+        row_offset: next_ro,
+        col_offset: next_co,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: tabs.tab_display_name(next_path),
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    ))
 
 # Main keyboard event dispatcher.
 pub task handle_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
@@ -1166,16 +1521,28 @@ pub task handle_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
         PromptMode.ReplaceConfirm -> return handle_replace_confirm_key(st, ev)
         _ -> return handle_prompt_key(st, ev)
 
-# Dispatches keys in normal editing mode using an exhaustive match on KeyKind.
 task handle_normal_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
+    imm e = st.ext
+    if e.split_pending:
+        return handle_split_cmd(st, ev.ch)
+    imm qf = e.qf
+    if qf.open:
+        return handle_quickfix_key(st, ev)
+    return handle_normal_key_inner(st, ev)
+
+task handle_normal_key_inner(st: EditorState, ev: term.KeyEvent) -> EditorState:
     imm vrows = text_rows(st)
     match ev.kind:
         term.KeyKind.None -> return st
         term.KeyKind.Resize -> return apply_resize(st)
         term.KeyKind.Eof -> return handle_quit(st)
         term.KeyKind.CtrlQ -> return handle_quit(st)
-        term.KeyKind.CtrlC -> return handle_quit(st)
+        term.KeyKind.CtrlC -> return handle_ctrl_c(st)
+        term.KeyKind.CtrlX -> return handle_ctrl_x(st)
+        term.KeyKind.CtrlV -> return handle_ctrl_v(st)
         term.KeyKind.CtrlS -> return handle_save(st)
+        term.KeyKind.CtrlB -> return handle_run_check(st)
+        term.KeyKind.CtrlW -> return set_split_pending(st)
         term.KeyKind.CtrlG -> return enter_prompt(st, PromptMode.GotoLine, "")
         term.KeyKind.CtrlF -> return enter_prompt(st, PromptMode.Find, st.last_query)
         term.KeyKind.CtrlH -> return enter_prompt(st, PromptMode.ReplaceQuery, st.last_query)
@@ -1188,6 +1555,10 @@ task handle_normal_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.Down -> return move_cursor(st, st.row + 1, st.col)
         term.KeyKind.Left -> return move_left(st)
         term.KeyKind.Right -> return move_right(st)
+        term.KeyKind.ShiftUp -> return extend_selection(st, st.row - 1, st.col)
+        term.KeyKind.ShiftDown -> return extend_selection(st, st.row + 1, st.col)
+        term.KeyKind.ShiftLeft -> return extend_selection(st, st.row, u8.utf8_prev_col(buffer.buffer_line_at(st.buf, st.row), st.col))
+        term.KeyKind.ShiftRight -> return extend_selection(st, st.row, u8.utf8_next_col(buffer.buffer_line_at(st.buf, st.row), st.col))
         term.KeyKind.Home -> return handle_smart_home(st)
         term.KeyKind.End -> return move_cursor(st, st.row, buffer.buffer_line_len(st.buf, st.row))
         term.KeyKind.PageUp -> return move_cursor(st, st.row - vrows, st.col)
@@ -1195,39 +1566,86 @@ task handle_normal_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.PrevTab -> return switch_tab(st, -1)
         term.KeyKind.NextTab -> return switch_tab(st, 1)
         term.KeyKind.Enter -> return handle_auto_indent_enter(st)
-        term.KeyKind.Backspace -> return apply_edit(st, buffer.buffer_delete_char(st.buf, st.row, st.col), "")
-        term.KeyKind.Delete -> return apply_edit(st, buffer.buffer_delete_forward(st.buf, st.row, st.col), "")
-        term.KeyKind.Tab -> return apply_edit(st, buffer.buffer_insert_char(st.buf, st.row, st.col, "    "), "")
-        term.KeyKind.Char -> return apply_edit(st, buffer.buffer_insert_char(st.buf, st.row, st.col, ev.ch), "")
-        term.KeyKind.Esc -> return st
+        term.KeyKind.Backspace -> return handle_backspace(st)
+        term.KeyKind.Delete -> return handle_delete(st)
+        term.KeyKind.Tab -> return handle_tab(st)
+        term.KeyKind.Char -> return handle_char(st, ev.ch)
+        term.KeyKind.Esc -> return move_cursor(st, st.row, st.col)
 
-# Reverts the last edit operation in the buffer.
+task handle_backspace(st: EditorState) -> EditorState:
+    imm e = st.ext
+    if e.read_only:
+        return ro_blocked(st)
+    return apply_edit(st, buffer.buffer_delete_char(st.buf, st.row, st.col), "")
+
+task handle_delete(st: EditorState) -> EditorState:
+    imm e = st.ext
+    if e.read_only:
+        return ro_blocked(st)
+    return apply_edit(st, buffer.buffer_delete_forward(st.buf, st.row, st.col), "")
+
+task handle_tab(st: EditorState) -> EditorState:
+    imm e = st.ext
+    if e.read_only:
+        return ro_blocked(st)
+    imm o = st.opts
+    return apply_edit(st, buffer.buffer_insert_char(st.buf, st.row, st.col, make_spaces(o.tab_width)), "")
+
+task handle_char(st: EditorState, ch: TEXT) -> EditorState:
+    imm e = st.ext
+    if e.read_only:
+        return ro_blocked(st)
+    return apply_edit(st, buffer.buffer_insert_char(st.buf, st.row, st.col, ch), "")
+
+task set_split_pending(st: EditorState) -> EditorState:
+    imm e = st.ext
+    imm next_ext = EditorExtras(
+        sel: e.sel,
+        clipboard: e.clipboard,
+        qf: e.qf,
+        read_only: e.read_only,
+        loaded_mtime: e.loaded_mtime,
+        mtime_warned: e.mtime_warned,
+        split_mode: e.split_mode,
+        active_pane: e.active_pane,
+        split_pending: true,
+    )
+    return with_ext(st, next_ext, "Split: v=vert s=horiz w=switch q=close")
+
 task handle_undo(st: EditorState) -> EditorState:
+    imm e = st.ext
+    if e.read_only:
+        return ro_blocked(st)
     if not buffer.buffer_can_undo(st.buf):
         return st
     return apply_edit(st, buffer.buffer_undo(st.buf, st.row, st.col), "Undo")
 
-# Re-applies the last undone operation in the buffer.
 task handle_redo(st: EditorState) -> EditorState:
+    imm e = st.ext
+    if e.read_only:
+        return ro_blocked(st)
     if not buffer.buffer_can_redo(st.buf):
         return st
     return apply_edit(st, buffer.buffer_redo(st.buf, st.row, st.col), "Redo")
 
-# Inserts a newline inheriting leading indentation from the current line.
 task handle_auto_indent_enter(st: EditorState) -> EditorState:
+    imm e = st.ext
+    if e.read_only:
+        return ro_blocked(st)
     imm cur_line = buffer.buffer_line_at(st.buf, st.row)
     imm indent = eu.leading_indent(cur_line)
     imm payload: TEXT = f"\n{indent}"
     return apply_edit(st, buffer.buffer_insert_char(st.buf, st.row, st.col, payload), "")
 
-# Jumps to first non-whitespace column, or column 0 on second press.
 task handle_smart_home(st: EditorState) -> EditorState:
     imm cur_line = buffer.buffer_line_at(st.buf, st.row)
     imm target = eu.smart_home_col(cur_line, st.col)
     return move_cursor(st, st.row, target)
 
-# Toggles a line comment prefix on the current line (preserving indentation).
 task handle_toggle_comment(st: EditorState) -> EditorState:
+    imm e = st.ext
+    if e.read_only:
+        return ro_blocked(st)
     imm b = st.buf
     imm cur_line = buffer.buffer_line_at(b, st.row)
     imm prefix = eu.comment_prefix_for(b.path)
@@ -1257,12 +1675,12 @@ pub task save_workspace_session(st: EditorState):
     imm _ok = ses.session_write_file(ses.session_path(), ses.session_dir(), payload)
 
 # Restores workspace session for the current working directory when `--resume` is passed.
-pub task open_resumed_session() -> EditorState:
+pub task open_resumed_session_ro(read_only: FLAG) -> EditorState:
     imm sz = term.term_size()
     imm cwd = ses.session_cwd()
     imm data = ses.session_load_file(ses.session_path(), cwd)
     if not data.found:
-        return state_new(buffer.buffer_empty(), sz.rows, sz.cols)
+        return state_new_with_tabs_ro(buffer.buffer_empty(), tabs.tabs_single("", ""), sz.rows, sz.cols, read_only)
     imm ps = data.paths
     imm total = count of ps
     imm active = buffer.clamp_num(data.active, 0, total - 1)
@@ -1285,7 +1703,8 @@ pub task open_resumed_session() -> EditorState:
     return scroll_to_cursor(EditorState(
         buf: ab,
         tabbar: tb,
-        opts: default_opts(),
+        opts: load_ui_opts(),
+        ext: default_extras(ap, read_only),
         row: ar,
         col: ac,
         row_offset: aro,
@@ -1303,10 +1722,10 @@ pub task open_resumed_session() -> EditorState:
     ))
 
 # Loads one or more paths into a TabBar and opens the first buffer.
-pub task open_initial_files(paths: LIST<TEXT>) -> EditorState:
+pub task open_initial_files_ro(paths: LIST<TEXT>, read_only: FLAG) -> EditorState:
     imm sz = term.term_size()
     if paths is empty:
-        return state_new(buffer.buffer_empty(), sz.rows, sz.cols)
+        return state_new_with_tabs_ro(buffer.buffer_empty(), tabs.tabs_single("", ""), sz.rows, sz.cols, read_only)
     imm first_path = tabs.tabs_text_at(paths, 0)
     imm first_buf = buffer.buffer_load(first_path)
     mut tb = tabs.tabs_single(first_buf.path, buffer.buffer_to_text(first_buf))
@@ -1317,14 +1736,7 @@ pub task open_initial_files(paths: LIST<TEXT>) -> EditorState:
         imm b = buffer.buffer_load(p)
         tb = tabs.tabs_add(tb, b.path, buffer.buffer_to_text(b))
         i += 1
-    return state_new_with_tabs(first_buf, tb, sz.rows, sz.cols)
-
-# Loads an optional path or initializes an empty buffer (keeps main.chs free of diamond imports).
-pub task open_initial_state(file_path: TEXT) -> EditorState:
-    imm sz = term.term_size()
-    if file_path == "":
-        return state_new(buffer.buffer_empty(), sz.rows, sz.cols)
-    return state_new(buffer.buffer_load(file_path), sz.rows, sz.cols)
+    return state_new_with_tabs_ro(first_buf, tb, sz.rows, sz.cols, read_only)
 
 # Enters terminal raw mode with #[must_close] guard semantics.
 #[must_close]

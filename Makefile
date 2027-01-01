@@ -11,6 +11,10 @@ EU_TEST := tests/edit_utils_test.chs
 TAB_TEST := tests/tabs_test.chs
 PAL_TEST := tests/palette_test.chs
 SES_TEST := tests/session_test.chs
+U8_TEST := tests/utf8_test.chs
+QF_TEST := tests/quickfix_test.chs
+SEL_TEST := tests/selection_test.chs
+CFG_TEST := tests/config_test.chs
 EMIT_C := $(BUILD_DIR)/clef.c
 SHIM_C := src/term_posix.c
 
@@ -19,7 +23,7 @@ SHIM_C := src/term_posix.c
 all: build
 
 fmt-check:
-	$(CHANT) fmt --check src/term.chs src/buffer.chs src/syntax.chs src/edit_utils.chs src/tabs.chs src/palette.chs src/session.chs src/view.chs src/main.chs $(BUF_TEST) $(SYN_TEST) $(EU_TEST) $(TAB_TEST) $(PAL_TEST) $(SES_TEST)
+	$(CHANT) fmt --check src/term.chs src/buffer.chs src/syntax.chs src/edit_utils.chs src/tabs.chs src/palette.chs src/session.chs src/utf8.chs src/quickfix.chs src/selection.chs src/split.chs src/config.chs src/view.chs src/main.chs $(BUF_TEST) $(SYN_TEST) $(EU_TEST) $(TAB_TEST) $(PAL_TEST) $(SES_TEST) $(U8_TEST) $(QF_TEST) $(SEL_TEST) $(CFG_TEST)
 
 check:
 	$(CHANT) check --strict $(MAIN_CHS)
@@ -31,6 +35,10 @@ test:
 	$(CHANT) test $(TAB_TEST)
 	$(CHANT) test $(PAL_TEST)
 	$(CHANT) test $(SES_TEST)
+	$(CHANT) test $(U8_TEST)
+	$(CHANT) test $(QF_TEST)
+	$(CHANT) test $(SEL_TEST)
+	$(CHANT) test $(CFG_TEST)
 
 build:
 	@mkdir -p $(BUILD_DIR)
