@@ -99,3 +99,79 @@ pub task adjust_comment_col(old_line: TEXT, new_line: TEXT, cur_col: NUMBER) -> 
     if next_col > max_col:
         next_col = max_col
     return next_col
+
+# Returns the closing pair delimiter for auto-pair/surround, or "" if not an opener.
+pub task closing_pair_for(ch: TEXT) -> TEXT:
+    if ch == "(":
+        return ")"
+    if ch == "[":
+        return "]"
+    if ch == r"{":
+        return "}"
+    if ch == "\"":
+        return "\""
+    if ch == "'":
+        return "'"
+    return ""
+
+# Returns true if `ch` is a closing delimiter eligible for auto-pair overtype.
+pub task is_closing_delim(ch: TEXT) -> FLAG:
+    return ch == ")" or ch == "]" or ch == "}" or ch == "\"" or ch == "'"
+
+# Joins two lines with a single separating space (trimming leading indent of `b`).
+pub task join_lines_text(a: TEXT, b: TEXT) -> TEXT:
+    imm b_trim = trim b
+    if b_trim == "":
+        return a
+    if a == "":
+        return b_trim
+    return f"{a} {b_trim}"
+
+# Finds the matching bracket position in `text` for `( )`, `[ ]`, or `{ }` at `pos`.
+# Returns -1 if `text[pos]` is not a bracket or has no match.
+pub task find_matching_bracket(text: TEXT, pos: NUMBER) -> NUMBER:
+    imm n = eu_len(text)
+    if pos < 0 or pos >= n:
+        return -1
+    imm ch = eu_slice(text, pos, pos + 1)
+    if ch == "(" or ch == "[" or ch == r"{":
+        return scan_bracket_fwd(text, n, pos, ch, closing_pair_for(ch))
+    if ch == ")" or ch == "]" or ch == "}":
+        imm open = open_pair_for(ch)
+        return scan_bracket_bwd(text, pos, open, ch)
+    return -1
+
+task open_pair_for(ch: TEXT) -> TEXT:
+    match ch:
+        ")" -> return "("
+        "]" -> return "["
+        "}" -> return r"{"
+        _ -> return ""
+
+task scan_bracket_fwd(text: TEXT, n: NUMBER, start: NUMBER, open_ch: TEXT, close_ch: TEXT) -> NUMBER:
+    mut depth: NUMBER = 0
+    mut i: NUMBER = start
+    while i < n:
+        imm c = eu_slice(text, i, i + 1)
+        if c == open_ch:
+            depth += 1
+        if c == close_ch:
+            depth -= 1
+        if c == close_ch and eu_eq(depth, 0):
+            return i
+        i += 1
+    return -1
+
+task scan_bracket_bwd(text: TEXT, start: NUMBER, open_ch: TEXT, close_ch: TEXT) -> NUMBER:
+    mut depth: NUMBER = 0
+    mut i: NUMBER = start
+    while i >= 0:
+        imm c = eu_slice(text, i, i + 1)
+        if c == close_ch:
+            depth += 1
+        if c == open_ch:
+            depth -= 1
+        if c == open_ch and eu_eq(depth, 0):
+            return i
+        i -= 1
+    return -1

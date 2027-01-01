@@ -39,3 +39,24 @@ test "adjust_comment_col keeps cursor clamped inside line":
     assert_eq(eu.adjust_comment_col("abc", "# abc", 2), 4)
     assert_eq(eu.adjust_comment_col("# abc", "abc", 4), 2)
     assert_eq(eu.adjust_comment_col("# abc", "abc", 0), 0)
+
+test "auto-pair helpers match opening and closing delimiters":
+    assert_eq(eu.closing_pair_for("("), ")")
+    assert_eq(eu.closing_pair_for("["), "]")
+    assert_eq(eu.closing_pair_for(r"{"), "}")
+    assert_eq(eu.closing_pair_for("\""), "\"")
+    assert_eq(eu.closing_pair_for("a"), "")
+    assert eu.is_closing_delim(")") == true
+    assert eu.is_closing_delim("x") == false
+
+test "find_matching_bracket handles nested pairs forward and backward":
+    imm s = "fn(a, [b + (c)])"
+    assert_eq(eu.find_matching_bracket(s, 2), 15)
+    assert_eq(eu.find_matching_bracket(s, 15), 2)
+    assert_eq(eu.find_matching_bracket(s, 6), 14)
+    assert_eq(eu.find_matching_bracket(s, 11), 13)
+    assert_eq(eu.find_matching_bracket(s, 0), -1)
+
+test "join_lines_text trims leading whitespace of joined line":
+    assert_eq(eu.join_lines_text("hello", "    world"), "hello world")
+    assert_eq(eu.join_lines_text("hello", "   "), "hello")
