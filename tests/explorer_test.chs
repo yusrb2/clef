@@ -1,0 +1,15 @@
+# tests/explorer_test.chs — Unit tests for minimalist project explorer sidebar.
+
+import "../src/explorer.chs" as ex
+
+test "explorer starts closed and steps with wrap-around":
+    mut es: LIST<TEXT> = []
+    add "src/main.chs" to es
+    add "README.md" to es
+    imm s0 = ex.ExplorerState(open: true, selected: 0, entries: es)
+    imm s1 = ex.explorer_step(s0, -1)
+    assert_eq(s1.selected, 1)
+    imm s2 = ex.explorer_step(s1, 1)
+    assert_eq(s2.selected, 0)
+    assert ex.explorer_render_row(s0, 0, 22) != ""
+    assert ex.explorer_render_row(ex.explorer_empty(), 0, 22) == ""

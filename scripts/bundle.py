@@ -25,12 +25,17 @@ ORDER = [
     "src/selection.chs",
     "src/split.chs",
     "src/config.chs",
+    "src/chs_index.chs",
+    "src/complete.chs",
+    "src/fmt.chs",
+    "src/explorer.chs",
+    "src/runner.chs",
     "src/view.chs",
     "src/main.chs",
 ]
 OUT = ROOT / "build" / "clef_bundle.chs"
 
-ALIAS_RE = re.compile(r"\b(?:term|buffer|syntax|eu|tabs|pal|ses|u8|qfmod|selmod|splitmod|cfgmod|view)\.")
+ALIAS_RE = re.compile(r"\b(?:term|buffer|syntax|eu|tabs|pal|ses|u8|qfmod|selmod|splitmod|cfgmod|ixmod|cpmod|fmmod|exmod|rnmod|view)\.")
 IMPORT_RE = re.compile(r'^\s*import\s+"[^"]+"\s+as\s+\w+\s*$')
 
 

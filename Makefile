@@ -15,6 +15,11 @@ U8_TEST := tests/utf8_test.chs
 QF_TEST := tests/quickfix_test.chs
 SEL_TEST := tests/selection_test.chs
 CFG_TEST := tests/config_test.chs
+IX_TEST := tests/chs_index_test.chs
+CP_TEST := tests/complete_test.chs
+FM_TEST := tests/fmt_test.chs
+EX_TEST := tests/explorer_test.chs
+RN_TEST := tests/runner_test.chs
 EMIT_C := $(BUILD_DIR)/clef.c
 SHIM_C := src/term_posix.c
 
@@ -23,7 +28,7 @@ SHIM_C := src/term_posix.c
 all: build
 
 fmt-check:
-	$(CHANT) fmt --check src/term.chs src/buffer.chs src/syntax.chs src/edit_utils.chs src/tabs.chs src/palette.chs src/session.chs src/utf8.chs src/quickfix.chs src/selection.chs src/split.chs src/config.chs src/view.chs src/main.chs $(BUF_TEST) $(SYN_TEST) $(EU_TEST) $(TAB_TEST) $(PAL_TEST) $(SES_TEST) $(U8_TEST) $(QF_TEST) $(SEL_TEST) $(CFG_TEST)
+	$(CHANT) fmt --check src/term.chs src/buffer.chs src/syntax.chs src/edit_utils.chs src/tabs.chs src/palette.chs src/session.chs src/utf8.chs src/quickfix.chs src/selection.chs src/split.chs src/config.chs src/chs_index.chs src/complete.chs src/fmt.chs src/explorer.chs src/runner.chs src/view.chs src/main.chs $(BUF_TEST) $(SYN_TEST) $(EU_TEST) $(TAB_TEST) $(PAL_TEST) $(SES_TEST) $(U8_TEST) $(QF_TEST) $(SEL_TEST) $(CFG_TEST) $(IX_TEST) $(CP_TEST) $(FM_TEST) $(EX_TEST) $(RN_TEST)
 
 check:
 	$(CHANT) check --strict $(MAIN_CHS)
@@ -39,6 +44,11 @@ test:
 	$(CHANT) test $(QF_TEST)
 	$(CHANT) test $(SEL_TEST)
 	$(CHANT) test $(CFG_TEST)
+	$(CHANT) test $(IX_TEST)
+	$(CHANT) test $(CP_TEST)
+	$(CHANT) test $(FM_TEST)
+	$(CHANT) test $(EX_TEST)
+	$(CHANT) test $(RN_TEST)
 
 build:
 	@mkdir -p $(BUILD_DIR)

@@ -12,6 +12,11 @@ import "./quickfix.chs" as qfmod
 import "./selection.chs" as selmod
 import "./split.chs" as splitmod
 import "./config.chs" as cfgmod
+import "./chs_index.chs" as ixmod
+import "./complete.chs" as cpmod
+import "./fmt.chs" as fmmod
+import "./explorer.chs" as exmod
+import "./runner.chs" as rnmod
 
 # Interactive prompt mode shown in the status bar area or floating palette overlay.
 pub enum PromptMode:
@@ -21,6 +26,7 @@ pub enum PromptMode:
     SaveAs
     PaletteFiles
     PaletteCmds
+    Outline
     ReplaceQuery
     ReplaceWith
     ReplaceConfirm
@@ -32,6 +38,18 @@ pub record UiOpts:
     crlf_mode: FLAG
     tab_width: NUMBER
     color_column: NUMBER
+    format_on_save: FLAG
+
+# Grouped Fase 5 Micro-IDE state.
+pub record IdeState:
+    symbols: ixmod.SymbolIndex
+    jumps: ixmod.JumpStack
+    explorer: exmod.ExplorerState
+    runner: rnmod.RunnerDrawer
+    outline_lines: LIST<NUMBER>
+    comp_items: LIST<TEXT>
+    comp_sel: NUMBER
+    comp_open: FLAG
 
 # Grouped Fase 4 state (selection, clipboard, quickfix, read-only, mtime, split).
 pub record EditorExtras:
@@ -51,6 +69,7 @@ pub record EditorState:
     tabbar: tabs.TabBar
     opts: UiOpts
     ext: EditorExtras
+    ide: IdeState
     row: NUMBER
     col: NUMBER
     row_offset: NUMBER
@@ -66,6 +85,24 @@ pub record EditorState:
     pal_items: LIST<TEXT>
     pal_sel: NUMBER
 
+# Default empty Micro-IDE state indexed with the initial buffer.
+task default_ide(buf: buffer.TextBuffer) -> IdeState:
+    imm empty_ol: LIST<NUMBER> = []
+    imm empty_cp: LIST<TEXT> = []
+    mut idx = ixmod.idx_empty()
+    if syntax.is_chs_file(buf.path):
+        idx = ixmod.idx_reindex_file(idx, buf.path, buffer.buffer_to_text(buf))
+    return IdeState(
+        symbols: idx,
+        jumps: ixmod.jump_empty(),
+        explorer: exmod.explorer_empty(),
+        runner: rnmod.runner_empty(),
+        outline_lines: empty_ol,
+        comp_items: empty_cp,
+        comp_sel: 0,
+        comp_open: false,
+    )
+
 # Loads default UI options merged with `~/.config/clef/config`.
 task load_ui_opts() -> UiOpts:
     imm c = cfgmod.config_load()
@@ -75,6 +112,7 @@ task load_ui_opts() -> UiOpts:
         crlf_mode: false,
         tab_width: c.tab_width,
         color_column: c.color_column,
+        format_on_save: c.format_on_save,
     )
 
 # Creates default Fase 4 extras for a buffer.
@@ -98,6 +136,7 @@ task with_ext(st: EditorState, next_ext: EditorExtras, msg: TEXT) -> EditorState
         tabbar: st.tabbar,
         opts: st.opts,
         ext: next_ext,
+        ide: st.ide,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -121,6 +160,7 @@ task with_opts_and_close(st: EditorState, next_opts: UiOpts, msg: TEXT) -> Edito
         tabbar: st.tabbar,
         opts: next_opts,
         ext: st.ext,
+        ide: st.ide,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -155,6 +195,7 @@ pub task state_new_with_tabs_ro(buf: buffer.TextBuffer, tb: tabs.TabBar, rows: N
         tabbar: tb,
         opts: load_ui_opts(),
         ext: default_extras(buf.path, read_only),
+        ide: default_ide(buf),
         row: 0,
         col: 0,
         row_offset: 0,
@@ -206,12 +247,14 @@ task make_spaces(n: NUMBER) -> TEXT:
         rem -= 1
     return out
 
-# Number of text viewport rows (reserves status bar, tabline if visible, and quickfix if open).
+# Number of text viewport rows (reserves status bar, tabline if visible, quickfix, and runner drawer).
 task text_rows(st: EditorState) -> NUMBER:
     imm e = st.ext
+    imm d = st.ide
     imm tab_rows: NUMBER = if tabs.tabs_visible(st.tabbar) then 1 else 0
     imm qf_rows = qfmod.qf_panel_height(e.qf)
-    mut r: NUMBER = st.rows - 1 - tab_rows - qf_rows
+    imm rn_rows = rnmod.runner_height(d.runner)
+    mut r: NUMBER = st.rows - 1 - tab_rows - qf_rows - rn_rows
     if r < 1:
         r = 1
     return r
@@ -245,6 +288,7 @@ pub task scroll_to_cursor(st: EditorState) -> EditorState:
         tabbar: st.tabbar,
         opts: st.opts,
         ext: st.ext,
+        ide: st.ide,
         row: st.row,
         col: st.col,
         row_offset: ro,
@@ -279,6 +323,7 @@ task render_status_bar(st: EditorState) -> TEXT:
         PromptMode.SaveAs -> left = f" Save as: {st.prompt_input}"
         PromptMode.PaletteFiles -> left = f" Quick Open: {st.prompt_input}"
         PromptMode.PaletteCmds -> left = f" Command: {st.prompt_input}"
+        PromptMode.Outline -> left = f" Outline: {st.prompt_input}"
         PromptMode.ReplaceQuery -> left = f" Replace find: {st.prompt_input}"
         PromptMode.ReplaceWith -> left = f" Replace '{st.last_query}' with: {st.prompt_input}"
         PromptMode.ReplaceConfirm -> left = f" '{st.last_query}' -> '{st.prompt_input}' [y:Replace n:Skip a:All Esc:Done]"
@@ -345,12 +390,17 @@ task format_viewport_row(
     if file_row < total:
         imm line = buffer.buffer_line_at(st.buf, file_row)
         imm o = st.opts
+        imm e = st.ext
         imm eff_end: NUMBER = if o.wrap_lines then buffer.text_len(line) else st.col_offset + vcols
         imm vis_base = if use_hl then syntax.highlight_line_window(line, st.col_offset, eff_end) else buffer.text_slice(line, st.col_offset, eff_end)
-        imm visible = maybe_highlight_line(st, file_row, line, vis_base, vcols)
+        imm vis_sel = maybe_highlight_line(st, file_row, line, vis_base, vcols)
+        imm diag_msg = qfmod.qf_msg_for_line(e.qf, file_row + 1)
+        imm visible: TEXT = if diag_msg != "" and buffer.num_eq(file_row, st.row) then f"{vis_sel}  \x1b[90m// {diag_msg}\x1b[0m" else vis_sel
         if show_gutter:
+            imm mark = qfmod.qf_marker_for_line(e.qf, file_row + 1)
+            imm gutter_mark: TEXT = format_diag_marker(mark)
             imm num_str = pad_line_num(file_row + 1, digits)
-            return f"\x1b[90m{num_str} \x1b[0m{visible}\x1b[K\r\n"
+            return f"{gutter_mark}\x1b[90m{num_str} \x1b[0m{visible}\x1b[K\r\n"
         return f"{visible}\x1b[K\r\n"
     if show_gutter:
         imm tilde_pad = make_spaces(digits - 1)
@@ -377,15 +427,27 @@ task render_split_divider(st: EditorState, top_offset: NUMBER, vrows: NUMBER) ->
         y += 1
     return out
 
-# Renders the floating command palette overlay near the top row when active.
+# Formats the 1-char inline diagnostic gutter marker (`E` red, `W` yellow, or space).
+task format_diag_marker(mark: TEXT) -> TEXT:
+    if mark == "E":
+        return "\x1b[31mE\x1b[0m"
+    if mark == "W":
+        return "\x1b[33mW\x1b[0m"
+    return " "
+
+# Renders the floating command palette, outline, or autocomplete popup overlay.
 task render_active_palette(st: EditorState) -> TEXT:
     if st.prompt_mode == PromptMode.PaletteFiles:
         imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
         imm body = pal.render_palette_overlay(pal.PaletteMode.Files, st.prompt_input, filtered, st.pal_sel, st.cols)
         return f"\x1b[1;1H{body}"
-    if st.prompt_mode == PromptMode.PaletteCmds:
+    if st.prompt_mode == PromptMode.PaletteCmds or st.prompt_mode == PromptMode.Outline:
         imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
         imm body = pal.render_palette_overlay(pal.PaletteMode.Commands, st.prompt_input, filtered, st.pal_sel, st.cols)
+        return f"\x1b[1;1H{body}"
+    imm d = st.ide
+    if d.comp_open:
+        imm body = pal.render_palette_overlay(pal.PaletteMode.Commands, "complete", d.comp_items, d.comp_sel, st.cols)
         return f"\x1b[1;1H{body}"
     return ""
 
@@ -395,9 +457,12 @@ pub task render_frame(st: EditorState) -> TEXT:
     imm total = buffer.buffer_line_count(st.buf)
     imm o = st.opts
     imm e = st.ext
-    imm gw: NUMBER = if o.show_gutter then gutter_width(total) else 0
-    imm digits: NUMBER = if o.show_gutter then gw - 1 else 0
-    mut vcols: NUMBER = st.cols - gw
+    imm d = st.ide
+    imm ex = d.explorer
+    imm sidebar_w: NUMBER = if ex.open then 23 else 0
+    imm gw: NUMBER = if o.show_gutter then gutter_width(total) + 1 else 0
+    imm digits: NUMBER = if o.show_gutter then gutter_width(total) - 1 else 0
+    mut vcols: NUMBER = st.cols - gw - sidebar_w
     if vcols < 1:
         vcols = 1
 
@@ -419,17 +484,19 @@ pub task render_frame(st: EditorState) -> TEXT:
     mut y: NUMBER = 0
     while y < vrows:
         imm file_row = st.row_offset + y
+        imm ex_txt = exmod.explorer_render_row(ex, y, 22)
         imm row_txt = format_viewport_row(st, file_row, total, digits, vcols, use_hl, o.show_gutter)
-        frame = f"{frame}{row_txt}"
+        frame = f"{frame}{ex_txt}{row_txt}"
         y += 1
 
     imm qf_txt = qfmod.render_quickfix_panel(e.qf, st.cols)
+    imm rn_txt = rnmod.render_runner_drawer(d.runner, st.cols)
     imm bar = render_status_bar(st)
     imm div = render_split_divider(st, top_offset, vrows)
     imm overlay = render_active_palette(st)
     imm cur_r: NUMBER = (st.row - st.row_offset) + top_offset
-    imm cur_c: NUMBER = gw + (st.col - st.col_offset) + 1
-    frame = f"{frame}{qf_txt}{bar}\x1b[K{div}{overlay}\x1b[{cur_r};{cur_c}H\x1b[?25h"
+    imm cur_c: NUMBER = sidebar_w + gw + (st.col - st.col_offset) + 1
+    frame = f"{frame}{qf_txt}{rn_txt}{bar}\x1b[K{div}{overlay}\x1b[{cur_r};{cur_c}H\x1b[?25h"
     return frame
 
 # Helper to update editor state with a buffer edit result (clears selection).
@@ -451,6 +518,7 @@ task apply_edit(st: EditorState, res: buffer.EditResult, msg: TEXT) -> EditorSta
         tabbar: st.tabbar,
         opts: st.opts,
         ext: next_ext,
+        ide: st.ide,
         row: res.row,
         col: res.col,
         row_offset: st.row_offset,
@@ -490,6 +558,7 @@ task move_cursor(st: EditorState, new_row: NUMBER, new_col: NUMBER) -> EditorSta
         tabbar: st.tabbar,
         opts: st.opts,
         ext: next_ext,
+        ide: st.ide,
         row: r,
         col: c,
         row_offset: st.row_offset,
@@ -530,6 +599,7 @@ task extend_selection(st: EditorState, new_row: NUMBER, new_col: NUMBER) -> Edit
         tabbar: st.tabbar,
         opts: st.opts,
         ext: next_ext,
+        ide: st.ide,
         row: r,
         col: c,
         row_offset: st.row_offset,
@@ -590,13 +660,30 @@ task handle_save(st: EditorState) -> EditorState:
             split_pending: false,
         )
         return with_ext(st, warn_ext, "File changed on disk! Press Ctrl+S again to overwrite.")
-    imm saved = buffer.buffer_save(b)
+    imm o = st.opts
+    imm fmt_buf = maybe_fmt_buf(b, o.format_on_save)
+    imm saved = buffer.buffer_save(fmt_buf)
     if saved.dirty:
         return with_ext(st, e, "Save failed!")
+    imm content = buffer.buffer_to_text(saved)
+    imm bad_ln = if syntax.is_chs_file(saved.path) then fmmod.fmt_first_bad_indent_line(content) else 0
+    imm d = st.ide
+    imm next_idx = maybe_reindex(d.symbols, saved.path, content)
+    imm next_ide = IdeState(
+        symbols: next_idx,
+        jumps: d.jumps,
+        explorer: d.explorer,
+        runner: d.runner,
+        outline_lines: d.outline_lines,
+        comp_items: d.comp_items,
+        comp_sel: d.comp_sel,
+        comp_open: false,
+    )
+    imm next_qf = maybe_run_check(e.qf, saved.path)
     imm ok_ext = EditorExtras(
         sel: e.sel,
         clipboard: e.clipboard,
-        qf: e.qf,
+        qf: next_qf,
         read_only: e.read_only,
         loaded_mtime: buffer.buffer_disk_mtime(saved.path),
         mtime_warned: false,
@@ -604,18 +691,20 @@ task handle_save(st: EditorState) -> EditorState:
         active_pane: e.active_pane,
         split_pending: false,
     )
+    imm save_msg: TEXT = if bad_ln > 0 then f"Saved {saved.path} (indent!=4 at Ln {bad_ln})" else f"Saved {saved.path}"
     return EditorState(
         buf: saved,
         tabbar: st.tabbar,
         opts: st.opts,
         ext: ok_ext,
+        ide: next_ide,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
         col_offset: st.col_offset,
         rows: st.rows,
         cols: st.cols,
-        status_msg: f"Saved {saved.path}",
+        status_msg: save_msg,
         quit_warned: false,
         should_quit: false,
         prompt_mode: PromptMode.None,
@@ -624,6 +713,28 @@ task handle_save(st: EditorState) -> EditorState:
         pal_items: st.pal_items,
         pal_sel: 0,
     )
+
+task maybe_fmt_buf(b: buffer.TextBuffer, enabled: FLAG) -> buffer.TextBuffer:
+    if enabled and syntax.is_chs_file(b.path):
+        return apply_format_to_buf(b)
+    return b
+
+task maybe_reindex(idx: ixmod.SymbolIndex, path: TEXT, content: TEXT) -> ixmod.SymbolIndex:
+    if syntax.is_chs_file(path):
+        return ixmod.idx_reindex_file(idx, path, content)
+    return idx
+
+task maybe_run_check(cur_qf: qfmod.QuickfixList, path: TEXT) -> qfmod.QuickfixList:
+    if syntax.is_chs_file(path):
+        return qfmod.qf_run_chant_check(path)
+    return cur_qf
+
+task apply_format_to_buf(b: buffer.TextBuffer) -> buffer.TextBuffer:
+    imm raw = buffer.buffer_to_text(b)
+    imm fmtd = fmmod.fmt_document(raw)
+    if fmtd == raw:
+        return b
+    return buffer.buffer_restore(fmtd, b.path, true)
 
 # Handles Ctrl+Q with one-time dirty confirmation.
 task handle_quit(st: EditorState) -> EditorState:
@@ -634,6 +745,7 @@ task handle_quit(st: EditorState) -> EditorState:
             tabbar: st.tabbar,
             opts: st.opts,
             ext: st.ext,
+        ide: st.ide,
             row: st.row,
             col: st.col,
             row_offset: st.row_offset,
@@ -654,6 +766,7 @@ task handle_quit(st: EditorState) -> EditorState:
         tabbar: st.tabbar,
         opts: st.opts,
         ext: st.ext,
+        ide: st.ide,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -716,6 +829,7 @@ task handle_ctrl_x(st: EditorState) -> EditorState:
         tabbar: st.tabbar,
         opts: st.opts,
         ext: next_ext,
+        ide: st.ide,
         row: res.row,
         col: res.col,
         row_offset: st.row_offset,
@@ -802,6 +916,7 @@ task enter_prompt(st: EditorState, mode: PromptMode, initial: TEXT) -> EditorSta
         tabbar: st.tabbar,
         opts: st.opts,
         ext: st.ext,
+        ide: st.ide,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -828,6 +943,7 @@ task submit_prompt(st: EditorState) -> EditorState:
         PromptMode.SaveAs -> return submit_save_as(st)
         PromptMode.PaletteFiles -> return submit_palette_file(st)
         PromptMode.PaletteCmds -> return submit_palette_cmd(st)
+        PromptMode.Outline -> return submit_outline(st)
         PromptMode.ReplaceQuery -> return submit_replace_query(st)
         PromptMode.ReplaceWith -> return submit_replace_with(st)
         PromptMode.ReplaceConfirm -> return st
@@ -841,6 +957,7 @@ task submit_goto_line(st: EditorState) -> EditorState:
             tabbar: st.tabbar,
             opts: st.opts,
             ext: st.ext,
+        ide: st.ide,
             row: st.row,
             col: st.col,
             row_offset: st.row_offset,
@@ -863,6 +980,7 @@ task submit_goto_line(st: EditorState) -> EditorState:
         tabbar: st.tabbar,
         opts: st.opts,
         ext: st.ext,
+        ide: st.ide,
         row: dest,
         col: 0,
         row_offset: st.row_offset,
@@ -890,6 +1008,7 @@ task submit_find(st: EditorState) -> EditorState:
             tabbar: st.tabbar,
             opts: st.opts,
             ext: st.ext,
+        ide: st.ide,
             row: st.row,
             col: st.col,
             row_offset: st.row_offset,
@@ -910,6 +1029,7 @@ task submit_find(st: EditorState) -> EditorState:
         tabbar: st.tabbar,
         opts: st.opts,
         ext: st.ext,
+        ide: st.ide,
         row: hit.row,
         col: hit.col,
         row_offset: st.row_offset,
@@ -938,6 +1058,7 @@ task submit_save_as(st: EditorState) -> EditorState:
         tabbar: st.tabbar,
         opts: st.opts,
         ext: st.ext,
+        ide: st.ide,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -979,6 +1100,7 @@ task submit_palette_file(st: EditorState) -> EditorState:
         tabbar: next_tb,
         opts: st.opts,
         ext: default_extras(loaded.path, e.read_only),
+        ide: st.ide,
         row: 0,
         col: 0,
         row_offset: 0,
@@ -1004,23 +1126,24 @@ task submit_palette_cmd(st: EditorState) -> EditorState:
         "Switch Line Ending LF/CRLF" -> return toggle_crlf_cmd(st)
         "Reload File" -> return reload_file_cmd(st)
         "Run chant check" -> return handle_run_check(st)
+        "Format Document" -> return handle_format_doc(st)
         _ -> return cancel_prompt(st)
 
 task toggle_gutter_cmd(st: EditorState) -> EditorState:
     imm o = st.opts
-    imm next_opts = UiOpts(show_gutter: not o.show_gutter, wrap_lines: o.wrap_lines, crlf_mode: o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column)
+    imm next_opts = UiOpts(show_gutter: not o.show_gutter, wrap_lines: o.wrap_lines, crlf_mode: o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column, format_on_save: o.format_on_save)
     imm msg: TEXT = if next_opts.show_gutter then "Line numbers ON" else "Line numbers OFF"
     return with_opts_and_close(st, next_opts, msg)
 
 task toggle_wrap_cmd(st: EditorState) -> EditorState:
     imm o = st.opts
-    imm next_opts = UiOpts(show_gutter: o.show_gutter, wrap_lines: not o.wrap_lines, crlf_mode: o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column)
+    imm next_opts = UiOpts(show_gutter: o.show_gutter, wrap_lines: not o.wrap_lines, crlf_mode: o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column, format_on_save: o.format_on_save)
     imm msg: TEXT = if next_opts.wrap_lines then "Wrap ON" else "Wrap OFF"
     return with_opts_and_close(st, next_opts, msg)
 
 task toggle_crlf_cmd(st: EditorState) -> EditorState:
     imm o = st.opts
-    imm next_opts = UiOpts(show_gutter: o.show_gutter, wrap_lines: o.wrap_lines, crlf_mode: not o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column)
+    imm next_opts = UiOpts(show_gutter: o.show_gutter, wrap_lines: o.wrap_lines, crlf_mode: not o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column, format_on_save: o.format_on_save)
     imm msg: TEXT = if next_opts.crlf_mode then "Line ending: CRLF" else "Line ending: LF"
     return with_opts_and_close(st, next_opts, msg)
 
@@ -1046,6 +1169,7 @@ task reload_file_cmd(st: EditorState) -> EditorState:
         tabbar: st.tabbar,
         opts: st.opts,
         ext: next_ext,
+        ide: st.ide,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -1071,6 +1195,7 @@ task submit_replace_query(st: EditorState) -> EditorState:
         tabbar: st.tabbar,
         opts: st.opts,
         ext: st.ext,
+        ide: st.ide,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -1096,6 +1221,7 @@ task submit_replace_with(st: EditorState) -> EditorState:
             tabbar: st.tabbar,
             opts: st.opts,
             ext: st.ext,
+        ide: st.ide,
             row: st.row,
             col: st.col,
             row_offset: st.row_offset,
@@ -1116,6 +1242,7 @@ task submit_replace_with(st: EditorState) -> EditorState:
         tabbar: st.tabbar,
         opts: st.opts,
         ext: st.ext,
+        ide: st.ide,
         row: hit.row,
         col: hit.col,
         row_offset: st.row_offset,
@@ -1139,6 +1266,7 @@ task handle_replace_confirm_key(st: EditorState, ev: term.KeyEvent) -> EditorSta
             tabbar: st.tabbar,
             opts: st.opts,
             ext: st.ext,
+        ide: st.ide,
             row: st.row,
             col: st.col,
             row_offset: st.row_offset,
@@ -1174,6 +1302,7 @@ task replace_next_match(st: EditorState) -> EditorState:
         tabbar: st.tabbar,
         opts: st.opts,
         ext: st.ext,
+        ide: st.ide,
         row: next_hit.row,
         col: next_hit.col,
         row_offset: st.row_offset,
@@ -1198,6 +1327,7 @@ task skip_to_next_match(st: EditorState) -> EditorState:
             tabbar: st.tabbar,
             opts: st.opts,
             ext: st.ext,
+        ide: st.ide,
             row: st.row,
             col: st.col,
             row_offset: st.row_offset,
@@ -1218,6 +1348,7 @@ task skip_to_next_match(st: EditorState) -> EditorState:
         tabbar: st.tabbar,
         opts: st.opts,
         ext: st.ext,
+        ide: st.ide,
         row: hit.row,
         col: hit.col,
         row_offset: st.row_offset,
@@ -1250,6 +1381,7 @@ task open_palette(st: EditorState, mode: PromptMode) -> EditorState:
         tabbar: st.tabbar,
         opts: st.opts,
         ext: st.ext,
+        ide: st.ide,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -1283,6 +1415,7 @@ task move_palette_sel(st: EditorState, delta: NUMBER) -> EditorState:
         tabbar: st.tabbar,
         opts: st.opts,
         ext: st.ext,
+        ide: st.ide,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -1318,6 +1451,7 @@ task prompt_backspace(st: EditorState) -> EditorState:
         tabbar: st.tabbar,
         opts: st.opts,
         ext: st.ext,
+        ide: st.ide,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -1341,6 +1475,7 @@ task prompt_append(st: EditorState, ch: TEXT) -> EditorState:
         tabbar: st.tabbar,
         opts: st.opts,
         ext: st.ext,
+        ide: st.ide,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -1416,6 +1551,7 @@ task move_cursor_with_msg(st: EditorState, new_row: NUMBER, new_col: NUMBER, msg
         tabbar: st.tabbar,
         opts: st.opts,
         ext: st.ext,
+        ide: st.ide,
         row: r,
         col: c,
         row_offset: st.row_offset,
@@ -1440,6 +1576,7 @@ pub task apply_resize(st: EditorState) -> EditorState:
         tabbar: st.tabbar,
         opts: st.opts,
         ext: st.ext,
+        ide: st.ide,
         row: st.row,
         col: st.col,
         row_offset: st.row_offset,
@@ -1498,6 +1635,7 @@ task switch_tab(st: EditorState, delta: NUMBER) -> EditorState:
         tabbar: next_tb,
         opts: st.opts,
         ext: next_ext,
+        ide: st.ide,
         row: next_row,
         col: next_col,
         row_offset: next_ro,
@@ -1565,6 +1703,14 @@ task handle_normal_key_inner(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.PageDown -> return move_cursor(st, st.row + vrows, st.col)
         term.KeyKind.PrevTab -> return switch_tab(st, -1)
         term.KeyKind.NextTab -> return switch_tab(st, 1)
+        term.KeyKind.GotoDef -> return handle_goto_def(st)
+        term.KeyKind.JumpBack -> return handle_jump_back(st)
+        term.KeyKind.CtrlO -> return open_outline(st)
+        term.KeyKind.CtrlE -> return toggle_explorer(st)
+        term.KeyKind.CtrlSpace -> return open_autocomplete(st)
+        term.KeyKind.RunF5 -> return handle_run_f5(st)
+        term.KeyKind.RunF6 -> return handle_run_f6(st)
+        term.KeyKind.ToggleDrawer -> return toggle_runner_drawer(st)
         term.KeyKind.Enter -> return handle_auto_indent_enter(st)
         term.KeyKind.Backspace -> return handle_backspace(st)
         term.KeyKind.Delete -> return handle_delete(st)
@@ -1588,8 +1734,306 @@ task handle_tab(st: EditorState) -> EditorState:
     imm e = st.ext
     if e.read_only:
         return ro_blocked(st)
+    imm b = st.buf
+    if syntax.is_chs_file(b.path):
+        imm line = buffer.buffer_line_at(b, st.row)
+        imm prefix = cpmod.word_prefix_at(line, st.col)
+        imm indent = eu.leading_indent(line)
+        imm snip = cpmod.expand_snippet(prefix, indent)
+        if snip != "":
+            imm start_c = st.col - buffer.text_len(prefix)
+            return apply_edit(st, buffer.buffer_replace_at(b, st.row, start_c, buffer.text_len(prefix), snip), f"Snippet: {prefix}")
     imm o = st.opts
-    return apply_edit(st, buffer.buffer_insert_char(st.buf, st.row, st.col, make_spaces(o.tab_width)), "")
+    return apply_edit(st, buffer.buffer_insert_char(b, st.row, st.col, make_spaces(o.tab_width)), "")
+
+# Formats the active document cleanly (tabs->4sp, trim trailing ws, POSIX EOF).
+task handle_format_doc(st: EditorState) -> EditorState:
+    imm e = st.ext
+    if e.read_only:
+        return ro_blocked(st)
+    imm b = st.buf
+    imm formatted = apply_format_to_buf(b)
+    return EditorState(
+        buf: formatted,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: st.ext,
+        ide: st.ide,
+        row: st.row,
+        col: st.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: "Formatted document",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    )
+
+# Replaces `ide` cleanly without triggering move errors.
+task with_ide(st: EditorState, next_ide: IdeState, msg: TEXT) -> EditorState:
+    return EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: st.ext,
+        ide: next_ide,
+        row: st.row,
+        col: st.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: msg,
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    )
+
+# F12 / Alt+. : Go to definition of symbol under cursor.
+task handle_goto_def(st: EditorState) -> EditorState:
+    imm b = st.buf
+    imm line = buffer.buffer_line_at(b, st.row)
+    imm word = cpmod.word_at_col(line, st.col)
+    if word == "":
+        return with_ide(st, st.ide, "No symbol under cursor")
+    imm d = st.ide
+    imm idx = ixmod.idx_reindex_file(d.symbols, b.path, buffer.buffer_to_text(b))
+    imm hit = ixmod.idx_lookup(idx, word)
+    if not hit.found:
+        return with_ide(st, d, f"Definition not found: {word}")
+    imm next_jumps = ixmod.jump_push(d.jumps, b.path, st.row, st.col)
+    imm next_ide = IdeState(
+        symbols: idx,
+        jumps: next_jumps,
+        explorer: d.explorer,
+        runner: d.runner,
+        outline_lines: d.outline_lines,
+        comp_items: d.comp_items,
+        comp_sel: 0,
+        comp_open: false,
+    )
+    return scroll_to_cursor(EditorState(
+        buf: b,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: st.ext,
+        ide: next_ide,
+        row: buffer.clamp_num(hit.line - 1, 0, buffer.buffer_line_count(b) - 1),
+        col: 0,
+        row_offset: st.row_offset,
+        col_offset: 0,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: f"-> {hit.kind} {hit.name}",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    ))
+
+# Alt+, : Jump back to previous location.
+task handle_jump_back(st: EditorState) -> EditorState:
+    imm d = st.ide
+    imm loc = ixmod.jump_peek(d.jumps)
+    if not loc.found:
+        return with_ide(st, d, "Jump stack empty")
+    imm next_ide = IdeState(
+        symbols: d.symbols,
+        jumps: ixmod.jump_pop(d.jumps),
+        explorer: d.explorer,
+        runner: d.runner,
+        outline_lines: d.outline_lines,
+        comp_items: d.comp_items,
+        comp_sel: 0,
+        comp_open: false,
+    )
+    return scroll_to_cursor(EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: st.ext,
+        ide: next_ide,
+        row: loc.row,
+        col: loc.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: "Jumped back",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    ))
+
+# Ctrl+O : Open Document Outline popup for the active .chs file.
+task open_outline(st: EditorState) -> EditorState:
+    imm b = st.buf
+    imm d = st.ide
+    imm idx = ixmod.idx_reindex_file(d.symbols, b.path, buffer.buffer_to_text(b))
+    imm labels = ixmod.idx_outline_labels(idx, b.path)
+    imm lines = ixmod.idx_outline_lines(idx, b.path)
+    imm next_ide = IdeState(
+        symbols: idx,
+        jumps: d.jumps,
+        explorer: d.explorer,
+        runner: d.runner,
+        outline_lines: lines,
+        comp_items: d.comp_items,
+        comp_sel: 0,
+        comp_open: false,
+    )
+    return EditorState(
+        buf: b,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: st.ext,
+        ide: next_ide,
+        row: st.row,
+        col: st.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: "",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.Outline,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: labels,
+        pal_sel: 0,
+    )
+
+task submit_outline(st: EditorState) -> EditorState:
+    imm d = st.ide
+    imm ln = qfmod.qf_num_at(d.outline_lines, st.pal_sel)
+    if ln <= 0:
+        return cancel_prompt(st)
+    imm dest = buffer.clamp_num(ln - 1, 0, buffer.buffer_line_count(st.buf) - 1)
+    return scroll_to_cursor(EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: st.ext,
+        ide: d,
+        row: dest,
+        col: 0,
+        row_offset: st.row_offset,
+        col_offset: 0,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: f"Outline Ln {ln}",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    ))
+
+# Ctrl+Space : Open lightweight autocomplete popup.
+task open_autocomplete(st: EditorState) -> EditorState:
+    imm b = st.buf
+    imm d = st.ide
+    imm line = buffer.buffer_line_at(b, st.row)
+    imm prefix = cpmod.word_prefix_at(line, st.col)
+    imm idx = ixmod.idx_reindex_file(d.symbols, b.path, buffer.buffer_to_text(b))
+    imm cands = cpmod.complete_candidates(prefix, idx.names, 6)
+    imm next_ide = IdeState(
+        symbols: idx,
+        jumps: d.jumps,
+        explorer: d.explorer,
+        runner: d.runner,
+        outline_lines: d.outline_lines,
+        comp_items: cands,
+        comp_sel: 0,
+        comp_open: true,
+    )
+    return with_ide(st, next_ide, "Autocomplete (Enter/Esc)")
+
+# Ctrl+E : Toggle minimalist collapsible project explorer sidebar.
+task toggle_explorer(st: EditorState) -> EditorState:
+    imm d = st.ide
+    imm next_ex = exmod.explorer_toggle(d.explorer)
+    imm next_ide = IdeState(
+        symbols: d.symbols,
+        jumps: d.jumps,
+        explorer: next_ex,
+        runner: d.runner,
+        outline_lines: d.outline_lines,
+        comp_items: d.comp_items,
+        comp_sel: 0,
+        comp_open: false,
+    )
+    imm msg: TEXT = if next_ex.open then "Explorer (Up/Down/Enter/Esc)" else "Explorer closed"
+    return with_ide(st, next_ide, msg)
+
+# F5 : Run active .chs file in output drawer.
+task handle_run_f5(st: EditorState) -> EditorState:
+    imm b = st.buf
+    imm d = st.ide
+    imm next_rn = rnmod.runner_run_file(b.path)
+    imm next_ide = IdeState(
+        symbols: d.symbols,
+        jumps: d.jumps,
+        explorer: d.explorer,
+        runner: next_rn,
+        outline_lines: d.outline_lines,
+        comp_items: d.comp_items,
+        comp_sel: 0,
+        comp_open: false,
+    )
+    return with_ide(st, next_ide, next_rn.title)
+
+# F6 : Run full test suite in output drawer.
+task handle_run_f6(st: EditorState) -> EditorState:
+    imm d = st.ide
+    imm next_rn = rnmod.runner_run_tests()
+    imm next_ide = IdeState(
+        symbols: d.symbols,
+        jumps: d.jumps,
+        explorer: d.explorer,
+        runner: next_rn,
+        outline_lines: d.outline_lines,
+        comp_items: d.comp_items,
+        comp_sel: 0,
+        comp_open: false,
+    )
+    return with_ide(st, next_ide, next_rn.title)
+
+# Ctrl+` : Toggle runner drawer.
+task toggle_runner_drawer(st: EditorState) -> EditorState:
+    imm d = st.ide
+    imm next_rn = rnmod.runner_toggle(d.runner)
+    imm next_ide = IdeState(
+        symbols: d.symbols,
+        jumps: d.jumps,
+        explorer: d.explorer,
+        runner: next_rn,
+        outline_lines: d.outline_lines,
+        comp_items: d.comp_items,
+        comp_sel: 0,
+        comp_open: false,
+    )
+    return with_ide(st, next_ide, "")
 
 task handle_char(st: EditorState, ch: TEXT) -> EditorState:
     imm e = st.ext
@@ -1705,6 +2149,7 @@ pub task open_resumed_session_ro(read_only: FLAG) -> EditorState:
         tabbar: tb,
         opts: load_ui_opts(),
         ext: default_extras(ap, read_only),
+        ide: default_ide(ab),
         row: ar,
         col: ac,
         row_offset: aro,
