@@ -6,6 +6,7 @@ import "./syntax.chs" as syntax
 import "./edit_utils.chs" as eu
 import "./tabs.chs" as tabs
 import "./palette.chs" as pal
+import "./session.chs" as ses
 
 # Interactive prompt mode shown in the status bar area or floating palette overlay.
 pub enum PromptMode:
@@ -1235,6 +1236,71 @@ task handle_toggle_comment(st: EditorState) -> EditorState:
         return st
     imm next_col = eu.adjust_comment_col(cur_line, updated, st.col)
     return apply_edit(st, buffer.buffer_replace_line(b, st.row, updated, next_col), "")
+
+# Saves current open tabs and cursor coordinates atomically to ~/.local/state/clef/session.
+pub task save_workspace_session(st: EditorState):
+    imm b = st.buf
+    imm synced = tabs.tabs_store_active(
+        st.tabbar,
+        b.path,
+        buffer.buffer_to_text(b),
+        b.dirty,
+        st.row,
+        st.col,
+        st.row_offset,
+        st.col_offset,
+    )
+    imm cwd = ses.session_cwd()
+    if cwd == "":
+        return
+    imm payload = ses.session_format(cwd, synced.active, synced.paths, synced.rows, synced.cols, synced.row_offs)
+    imm _ok = ses.session_write_file(ses.session_path(), ses.session_dir(), payload)
+
+# Restores workspace session for the current working directory when `--resume` is passed.
+pub task open_resumed_session() -> EditorState:
+    imm sz = term.term_size()
+    imm cwd = ses.session_cwd()
+    imm data = ses.session_load_file(ses.session_path(), cwd)
+    if not data.found:
+        return state_new(buffer.buffer_empty(), sz.rows, sz.cols)
+    imm ps = data.paths
+    imm total = count of ps
+    imm active = buffer.clamp_num(data.active, 0, total - 1)
+    imm first_p = tabs.tabs_text_at(ps, 0)
+    imm first_b = buffer.buffer_load(first_p)
+    mut tb = tabs.tabs_single(first_b.path, buffer.buffer_to_text(first_b))
+    mut i: NUMBER = 1
+    while i < total:
+        imm p = tabs.tabs_text_at(ps, i)
+        imm b = buffer.buffer_load(p)
+        tb = tabs.tabs_add(tb, b.path, buffer.buffer_to_text(b))
+        i += 1
+    tb = tabs.tabs_set_active(tb, active)
+    imm ap = tabs.tabs_text_at(ps, active)
+    imm ab = buffer.buffer_load(ap)
+    imm ar = tabs.tabs_num_at(data.rows, active)
+    imm ac = tabs.tabs_num_at(data.cols, active)
+    imm aro = tabs.tabs_num_at(data.row_offs, active)
+    imm empty_items: LIST<TEXT> = []
+    return scroll_to_cursor(EditorState(
+        buf: ab,
+        tabbar: tb,
+        opts: default_opts(),
+        row: ar,
+        col: ac,
+        row_offset: aro,
+        col_offset: 0,
+        rows: sz.rows,
+        cols: sz.cols,
+        status_msg: "Resumed session",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: "",
+        pal_items: empty_items,
+        pal_sel: 0,
+    ))
 
 # Loads one or more paths into a TabBar and opens the first buffer.
 pub task open_initial_files(paths: LIST<TEXT>) -> EditorState:

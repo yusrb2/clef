@@ -12,10 +12,20 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parent.parent
-ORDER = ["src/term.chs", "src/buffer.chs", "src/syntax.chs", "src/edit_utils.chs", "src/tabs.chs", "src/palette.chs", "src/view.chs", "src/main.chs"]
+ORDER = [
+    "src/term.chs",
+    "src/buffer.chs",
+    "src/syntax.chs",
+    "src/edit_utils.chs",
+    "src/tabs.chs",
+    "src/palette.chs",
+    "src/session.chs",
+    "src/view.chs",
+    "src/main.chs",
+]
 OUT = ROOT / "build" / "clef_bundle.chs"
 
-ALIAS_RE = re.compile(r"\b(?:term|buffer|syntax|eu|tabs|pal|view)\.")
+ALIAS_RE = re.compile(r"\b(?:term|buffer|syntax|eu|tabs|pal|ses|view)\.")
 IMPORT_RE = re.compile(r'^\s*import\s+"[^"]+"\s+as\s+\w+\s*$')
 
 

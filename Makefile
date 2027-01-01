@@ -10,6 +10,7 @@ SYN_TEST := tests/syntax_test.chs
 EU_TEST := tests/edit_utils_test.chs
 TAB_TEST := tests/tabs_test.chs
 PAL_TEST := tests/palette_test.chs
+SES_TEST := tests/session_test.chs
 EMIT_C := $(BUILD_DIR)/clef.c
 SHIM_C := src/term_posix.c
 
@@ -18,7 +19,7 @@ SHIM_C := src/term_posix.c
 all: build
 
 fmt-check:
-	$(CHANT) fmt --check src/term.chs src/buffer.chs src/syntax.chs src/edit_utils.chs src/tabs.chs src/palette.chs src/view.chs src/main.chs $(BUF_TEST) $(SYN_TEST) $(EU_TEST) $(TAB_TEST) $(PAL_TEST)
+	$(CHANT) fmt --check src/term.chs src/buffer.chs src/syntax.chs src/edit_utils.chs src/tabs.chs src/palette.chs src/session.chs src/view.chs src/main.chs $(BUF_TEST) $(SYN_TEST) $(EU_TEST) $(TAB_TEST) $(PAL_TEST) $(SES_TEST)
 
 check:
 	$(CHANT) check --strict $(MAIN_CHS)
@@ -29,6 +30,7 @@ test:
 	$(CHANT) test $(EU_TEST)
 	$(CHANT) test $(TAB_TEST)
 	$(CHANT) test $(PAL_TEST)
+	$(CHANT) test $(SES_TEST)
 
 build:
 	@mkdir -p $(BUILD_DIR)
