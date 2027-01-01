@@ -137,10 +137,14 @@ pub task term_poll_resize() -> FLAG:
     return flag != zero
 
 # Writes an entire ANSI frame buffer via the static zero-malloc Per-Frame Scratch Arena.
-pub task term_write(frame: TEXT):
+pub task term_write(frame: TEXT) -> INT:
     clef_frame_reset()
-    imm _a: INT = clef_frame_append_cstr(c_str(frame))
-    imm _n: INT = clef_frame_flush()
+    imm appended: INT = clef_frame_append_cstr(c_str(frame))
+    imm flushed: INT = clef_frame_flush()
+    imm zero: INT = 0
+    if appended < zero or flushed < zero:
+        return zero
+    return flushed
 
 # Reads one byte from raw stdin: >=0 byte value, -1 timeout, -2 EOF/error.
 task read_raw_byte() -> NUMBER:

@@ -6,15 +6,19 @@ import "./view.chs" as view
 task run_editor(initial: view.EditorState):
     mut state = initial
     mut dirty_screen: FLAG = true
+    mut _last_bytes: INT = 0
     while not state.should_quit:
         if dirty_screen:
             imm frame = view.render_frame(state)
-            view.flush_frame(frame)
+            _last_bytes = view.flush_frame(frame)
             dirty_screen = false
         imm ev = view.read_next_key()
         if view.is_actionable_event(ev):
             state = view.handle_key(state, ev)
             dirty_screen = true
+    imm zero: INT = 0
+    if _last_bytes < zero:
+        state = view.apply_resize(state)
     view.save_workspace_session(state)
 
 # Opens resumed session if `--resume` is present, otherwise opens CLI file arguments.

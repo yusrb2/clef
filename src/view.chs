@@ -2435,5 +2435,5 @@ pub task close_async_check(job: asmod.AsyncState):
     asmod.async_close(job)
 
 # Writes one complete ANSI frame buffer in a single write() loop.
-pub task flush_frame(frame: TEXT):
-    term.term_write(frame)
+pub task flush_frame(frame: TEXT) -> INT:
+    return term.term_write(frame)
