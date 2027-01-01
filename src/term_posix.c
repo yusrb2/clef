@@ -1,13 +1,141 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
+
+/* Per-frame scratch arena (256 KiB static, zero malloc/free per render). */
+#define CLEF_FRAME_CAP (256u * 1024u)
+static char g_frame_buf[CLEF_FRAME_CAP];
+static size_t g_frame_len = 0;
+
+/* Non-blocking async subprocess state (single active chant check job). */
+static int g_async_fd = -1;
+static pid_t g_async_pid = -1;
+static char g_async_buf[65536];
+static size_t g_async_len = 0;
+
+void clef_frame_reset(void) {
+    g_frame_len = 0;
+}
+
+int64_t clef_frame_append_cstr(void *ptr) {
+    if (ptr == NULL) {
+        return 0;
+    }
+    const char *s = (const char *)ptr;
+    size_t n = strlen(s);
+    if (n > CLEF_FRAME_CAP - g_frame_len) {
+        n = CLEF_FRAME_CAP - g_frame_len;
+    }
+    if (n > 0) {
+        memcpy(g_frame_buf + g_frame_len, s, n);
+        g_frame_len += n;
+    }
+    return (int64_t)n;
+}
+
+int64_t clef_frame_flush(void) {
+    size_t sent = 0;
+    while (sent < g_frame_len) {
+        ssize_t n = write(STDOUT_FILENO, g_frame_buf + sent, g_frame_len - sent);
+        if (n > 0) {
+            sent += (size_t)n;
+        } else if (n == -1 && errno == EINTR) {
+            continue;
+        } else {
+            g_frame_len = 0;
+            return -1;
+        }
+    }
+    g_frame_len = 0;
+    return (int64_t)sent;
+}
+
+void clef_async_close(void) {
+    if (g_async_fd >= 0) {
+        close(g_async_fd);
+        g_async_fd = -1;
+    }
+    if (g_async_pid > 0) {
+        int status = 0;
+        waitpid(g_async_pid, &status, WNOHANG);
+        g_async_pid = -1;
+    }
+}
+
+int64_t clef_async_start_check(void *path_ptr) {
+    if (path_ptr == NULL) {
+        return -1;
+    }
+    clef_async_close();
+    g_async_len = 0;
+    g_async_buf[0] = '\0';
+
+    int pfd[2];
+    if (pipe(pfd) == -1) {
+        return -1;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        /* Child: redirect stdout/stderr to pipe write end and exec chant check. */
+        close(pfd[0]);
+        dup2(pfd[1], STDOUT_FILENO);
+        dup2(pfd[1], STDERR_FILENO);
+        close(pfd[1]);
+        const char *path = (const char *)path_ptr;
+        execlp("chant", "chant", "check", path, (char *)NULL);
+        _exit(127);
+    }
+    close(pfd[1]);
+    int flags = fcntl(pfd[0], F_GETFL, 0);
+    if (flags >= 0) {
+        fcntl(pfd[0], F_SETFL, flags | O_NONBLOCK);
+    }
+    g_async_fd = pfd[0];
+    g_async_pid = pid;
+    return 0;
+}
+
+/* Returns: 0 = still running, 1 = finished (output ready), -1 = no active job. */
+int64_t clef_async_poll(void) {
+    if (g_async_fd < 0) {
+        return -1;
+    }
+    for (;;) {
+        size_t avail = sizeof(g_async_buf) - 1u - g_async_len;
+        if (avail == 0) {
+            break;
+        }
+        ssize_t n = read(g_async_fd, g_async_buf + g_async_len, avail);
+        if (n > 0) {
+            g_async_len += (size_t)n;
+            g_async_buf[g_async_len] = '\0';
+        } else if (n == 0) {
+            clef_async_close();
+            return 1;
+        } else if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+            return 0;
+        } else {
+            clef_async_close();
+            return 1;
+        }
+    }
+    clef_async_close();
+    return 1;
+}
 
 static struct termios g_orig_termios;
 static int g_raw_active = 0;

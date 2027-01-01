@@ -7,6 +7,9 @@ extern "C" task clef_term_cols() -> INT
 extern "C" task clef_term_poll_resize() -> INT
 extern "C" task clef_term_read_byte() -> INT
 extern "C" task clef_term_write_cstr(ptr: PTR) -> INT
+extern "C" task clef_frame_reset()
+extern "C" task clef_frame_append_cstr(ptr: PTR) -> INT
+extern "C" task clef_frame_flush() -> INT
 
 # Printable ASCII table (codes 32..=126) for zero-allocation single-byte slicing.
 const ASCII_PRINTABLE: TEXT = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
@@ -47,8 +50,12 @@ pub enum KeyKind:
     CtrlQ
     CtrlG
     CtrlF
+    ProjectGrep
     CtrlH
     CtrlB
+    CtrlD
+    CtrlJ
+    MatchBracket
     CtrlW
     CtrlX
     CtrlV
@@ -129,9 +136,11 @@ pub task term_poll_resize() -> FLAG:
     imm zero: INT = 0
     return flag != zero
 
-# Writes an entire ANSI frame buffer in a single write() loop to prevent flicker.
+# Writes an entire ANSI frame buffer via the static zero-malloc Per-Frame Scratch Arena.
 pub task term_write(frame: TEXT):
-    imm _n: INT = clef_term_write_cstr(c_str(frame))
+    clef_frame_reset()
+    imm _a: INT = clef_frame_append_cstr(c_str(frame))
+    imm _n: INT = clef_frame_flush()
 
 # Reads one byte from raw stdin: >=0 byte value, -1 timeout, -2 EOF/error.
 task read_raw_byte() -> NUMBER:
@@ -147,9 +156,11 @@ task parse_escape_seq() -> KeyEvent:
         79 -> return parse_ss3_seq()
         44 -> return KeyEvent(kind: KeyKind.JumpBack, code: 44, ch: "")
         46 -> return KeyEvent(kind: KeyKind.GotoDef, code: 46, ch: "")
+        70 -> return KeyEvent(kind: KeyKind.ProjectGrep, code: 70, ch: "")
         96 -> return KeyEvent(kind: KeyKind.ToggleDrawer, code: 96, ch: "")
         98 -> return KeyEvent(kind: KeyKind.PrevTab, code: 0, ch: "")
         102 -> return KeyEvent(kind: KeyKind.NextTab, code: 0, ch: "")
+        109 -> return KeyEvent(kind: KeyKind.MatchBracket, code: 109, ch: "")
         112 -> return KeyEvent(kind: KeyKind.CmdPalette, code: 0, ch: "")
         _ -> return KeyEvent(kind: KeyKind.Esc, code: 27, ch: "")
 
@@ -250,12 +261,13 @@ pub task term_read_key() -> KeyEvent:
         0 -> return KeyEvent(kind: KeyKind.CtrlSpace, code: 0, ch: "")
         2 -> return KeyEvent(kind: KeyKind.CtrlB, code: 2, ch: "")
         3 -> return KeyEvent(kind: KeyKind.CtrlC, code: 3, ch: "")
+        4 -> return KeyEvent(kind: KeyKind.CtrlD, code: 4, ch: "")
         5 -> return KeyEvent(kind: KeyKind.CtrlE, code: 5, ch: "")
         6 -> return KeyEvent(kind: KeyKind.CtrlF, code: 6, ch: "")
         7 -> return KeyEvent(kind: KeyKind.CtrlG, code: 7, ch: "")
         8 -> return KeyEvent(kind: KeyKind.CtrlH, code: 8, ch: "")
         9 -> return KeyEvent(kind: KeyKind.Tab, code: 9, ch: "")
-        10 -> return KeyEvent(kind: KeyKind.Enter, code: 10, ch: "")
+        10 -> return KeyEvent(kind: KeyKind.CtrlJ, code: 10, ch: "")
         13 -> return KeyEvent(kind: KeyKind.Enter, code: 13, ch: "")
         15 -> return KeyEvent(kind: KeyKind.CtrlO, code: 15, ch: "")
         16 -> return KeyEvent(kind: KeyKind.CtrlP, code: 16, ch: "")
