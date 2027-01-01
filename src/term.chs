@@ -25,6 +25,10 @@ pub enum KeyKind:
     Down
     Left
     Right
+    ShiftUp
+    ShiftDown
+    ShiftLeft
+    ShiftRight
     Home
     End
     PageUp
@@ -36,6 +40,10 @@ pub enum KeyKind:
     CtrlG
     CtrlF
     CtrlH
+    CtrlB
+    CtrlW
+    CtrlX
+    CtrlV
     CtrlP
     CmdPalette
     CtrlZ
@@ -163,7 +171,7 @@ task parse_csi_seq() -> KeyEvent:
         56 -> return parse_tilde_key(KeyKind.End)
         _ -> return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
 
-# Parses CSI '1~' (Home) or '1;3C'/'1;3D' (Alt+Right/Alt+Left).
+# Parses CSI '1~' (Home), '1;2A/B/C/D' (Shift+Arrows), or '1;3C/D' (Alt+Right/Alt+Left).
 task parse_csi_1() -> KeyEvent:
     imm b3 = read_raw_byte()
     if b3 == 126:
@@ -171,11 +179,21 @@ task parse_csi_1() -> KeyEvent:
     if b3 == 59:
         imm m = read_raw_byte()
         imm dir = read_raw_byte()
+        if m == 50:
+            return parse_shift_arrow(dir)
         if m == 51 and dir == 68:
             return KeyEvent(kind: KeyKind.PrevTab, code: 0, ch: "")
         if m == 51 and dir == 67:
             return KeyEvent(kind: KeyKind.NextTab, code: 0, ch: "")
     return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+
+task parse_shift_arrow(dir: NUMBER) -> KeyEvent:
+    match dir:
+        65 -> return KeyEvent(kind: KeyKind.ShiftUp, code: 0, ch: "")
+        66 -> return KeyEvent(kind: KeyKind.ShiftDown, code: 0, ch: "")
+        67 -> return KeyEvent(kind: KeyKind.ShiftRight, code: 0, ch: "")
+        68 -> return KeyEvent(kind: KeyKind.ShiftLeft, code: 0, ch: "")
+        _ -> return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
 
 # Parses CSI '5~'/'6~' (PageUp/PageDown) or '5;5~'/'6;5~' (Ctrl+PageUp/Ctrl+PageDown).
 task parse_csi_5_or_6(plain_kind: KeyKind, ctrl_kind: KeyKind) -> KeyEvent:
@@ -206,6 +224,7 @@ pub task term_read_key() -> KeyEvent:
             return KeyEvent(kind: KeyKind.Resize, code: 0, ch: "")
         return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
     match b:
+        2 -> return KeyEvent(kind: KeyKind.CtrlB, code: 2, ch: "")
         3 -> return KeyEvent(kind: KeyKind.CtrlC, code: 3, ch: "")
         6 -> return KeyEvent(kind: KeyKind.CtrlF, code: 6, ch: "")
         7 -> return KeyEvent(kind: KeyKind.CtrlG, code: 7, ch: "")
@@ -216,6 +235,9 @@ pub task term_read_key() -> KeyEvent:
         16 -> return KeyEvent(kind: KeyKind.CtrlP, code: 16, ch: "")
         17 -> return KeyEvent(kind: KeyKind.CtrlQ, code: 17, ch: "")
         19 -> return KeyEvent(kind: KeyKind.CtrlS, code: 19, ch: "")
+        22 -> return KeyEvent(kind: KeyKind.CtrlV, code: 22, ch: "")
+        23 -> return KeyEvent(kind: KeyKind.CtrlW, code: 23, ch: "")
+        24 -> return KeyEvent(kind: KeyKind.CtrlX, code: 24, ch: "")
         25 -> return KeyEvent(kind: KeyKind.CtrlY, code: 25, ch: "")
         26 -> return KeyEvent(kind: KeyKind.CtrlZ, code: 26, ch: "")
         27 -> return parse_escape_seq()
