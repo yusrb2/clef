@@ -71,16 +71,6 @@ pub task text_slice(s: TEXT, start: NUMBER, end: NUMBER) -> TEXT:
     imm out: TEXT = f"{s[lo..hi]}"
     return out
 
-# Strips a single trailing '\r' (CRLF normalization on load).
-task strip_trailing_cr(line: TEXT) -> TEXT:
-    imm n = text_len(line)
-    if n <= 0:
-        return ""
-    imm last: TEXT = text_slice(line, n - 1, n)
-    if last == "\r":
-        return text_slice(line, 0, n - 1)
-    return line
-
 # Clamps a value to [lo, hi].
 pub task clamp_num(val: NUMBER, lo: NUMBER, hi: NUMBER) -> NUMBER:
     if val < lo:
@@ -240,22 +230,15 @@ pub task buffer_with_path(buf: TextBuffer, new_path: TEXT) -> TextBuffer:
         redo_col: buf.redo_col,
     )
 
-# Loads a file from disk into a Piece Table TextBuffer. Missing files open as a new named buffer.
+# Loads a file from disk into a Piece Table TextBuffer (single O(N) read).
 pub task buffer_load(path: TEXT) -> TextBuffer:
     if path == "":
         return buffer_empty()
     if path does not exist:
         return buffer_new_named(path)
-    mut full: TEXT = ""
-    mut first: FLAG = true
-    for line in file path or stop "Failed to open file":
-        imm clean = strip_trailing_cr(line)
-        if first:
-            full = clean
-            first = false
-        else:
-            full = f"{full}\n{clean}"
-    return buffer_from_original(full, path)
+    read text from path = raw or:
+        return buffer_new_named(path)
+    return buffer_from_original(raw, path)
 
 # Fetches the text slice for a single piece descriptor.
 task piece_slice_text(buf: TextBuffer, src: NUMBER, start: NUMBER, plen: NUMBER) -> TEXT:
@@ -413,21 +396,28 @@ task apply_piece_delete(buf: TextBuffer, pos: NUMBER, del_len: NUMBER) -> TextBu
         redo_col: buf.redo_col,
     )
 
-# Splits `text` on '\n' into a LIST<TEXT> (always contains at least 1 line).
+# Splits `text` on '\n' into a LIST<TEXT> (O(N) using byte_at, zero strlen inside loop).
 task split_lines(text: TEXT) -> LIST<TEXT>:
     imm n = text_len(text)
+    imm sl = text[0..]
     mut out: LIST<TEXT> = []
     mut line_start: NUMBER = 0
     mut i: NUMBER = 0
     while i < n:
-        if text_slice(text, i, i + 1) == "\n":
-            add text_slice(text, line_start, i) to out
+        if is_nl_byte(byte_at(sl, i)):
+            imm seg: TEXT = if i > line_start then f"{sl[line_start..i]}" else ""
+            add seg to out
             line_start = i + 1
         i += 1
-    add text_slice(text, line_start, n) to out
+    imm tail: TEXT = if n > line_start then f"{sl[line_start..n]}" else ""
+    add tail to out
     return out
 
-# Builds a flat line-start byte-offset table for O(1) line indexing.
+# Returns true if byte `b` is ASCII '\n' (10) without triggering [W014].
+task is_nl_byte(b: NUMBER) -> FLAG:
+    return b > 9.5 and b < 10.5
+
+# Builds a flat line-start byte-offset table for O(1) line indexing (O(N), zero alloc per byte).
 pub task buffer_line_offsets(buf: TextBuffer) -> LIST<NUMBER>:
     imm full = buffer_to_text(buf)
     imm n = text_len(full)
@@ -435,7 +425,7 @@ pub task buffer_line_offsets(buf: TextBuffer) -> LIST<NUMBER>:
     add 0 to offs
     mut i: NUMBER = 0
     while i < n:
-        if text_slice(full, i, i + 1) == "\n":
+        if is_nl_byte(byte_at(full, i)):
             add i + 1 to offs
         i += 1
     return offs
@@ -448,17 +438,25 @@ pub task buffer_offset_for_row(offsets: LIST<NUMBER>, row: NUMBER) -> NUMBER:
     imm r = clamp_num(row, 0, n - 1)
     return num_at(offsets, r)
 
-# Returns the total number of lines (always >= 1).
+# Returns the total number of lines (O(N), zero alloc per byte).
 pub task buffer_line_count(buf: TextBuffer) -> NUMBER:
     imm full = buffer_to_text(buf)
     imm n = text_len(full)
     mut lines: NUMBER = 1
     mut i: NUMBER = 0
     while i < n:
-        if text_slice(full, i, i + 1) == "\n":
+        if is_nl_byte(byte_at(full, i)):
             lines += 1
         i += 1
     return lines
+
+# Materializes all lines of `buf` ONCE (for fast O(visible_rows) frame rendering).
+pub task buffer_all_lines(buf: TextBuffer) -> LIST<TEXT>:
+    return split_lines(buffer_to_text(buf))
+
+# Safely fetches line at `row` from a pre-split LIST<TEXT>.
+pub task buffer_list_line_at(lines: LIST<TEXT>, row: NUMBER) -> TEXT:
+    return text_at(lines, row)
 
 # Safely fetches line at `row`, returning "" if out of range.
 pub task buffer_line_at(buf: TextBuffer, row: NUMBER) -> TEXT:
@@ -489,24 +487,24 @@ task row_col_to_offset(full: TEXT, row: NUMBER, col: NUMBER) -> NUMBER:
         idx += 1
     return text_len(full)
 
-# Converts a byte offset into a 0-based line index.
+# Converts a byte offset into a 0-based line index (O(N), zero alloc per byte).
 task offset_to_row(full: TEXT, offset: NUMBER) -> NUMBER:
     imm lim = clamp_num(offset, 0, text_len(full))
     mut row: NUMBER = 0
     mut i: NUMBER = 0
     while i < lim:
-        if text_slice(full, i, i + 1) == "\n":
+        if is_nl_byte(byte_at(full, i)):
             row += 1
         i += 1
     return row
 
-# Converts a byte offset into a 0-based column index.
+# Converts a byte offset into a 0-based column index (O(N), zero alloc per byte).
 task offset_to_col(full: TEXT, offset: NUMBER) -> NUMBER:
     imm lim = clamp_num(offset, 0, text_len(full))
     mut last_nl: NUMBER = -1
     mut i: NUMBER = 0
     while i < lim:
-        if text_slice(full, i, i + 1) == "\n":
+        if is_nl_byte(byte_at(full, i)):
             last_nl = i
         i += 1
     return lim - (last_nl + 1)

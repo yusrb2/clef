@@ -311,15 +311,14 @@ pub task scroll_to_cursor(st: EditorState) -> EditorState:
         pal_sel: st.pal_sel,
     )
 
-# Formats the single status bar line at the bottom of the screen.
-task render_status_bar(st: EditorState) -> TEXT:
+# Formats the single status bar line at the bottom of the screen (reuses pre-split `cur_line`).
+task render_status_bar(st: EditorState, cur_line: TEXT) -> TEXT:
     imm b = st.buf
     imm e = st.ext
     imm file_label: TEXT = if b.path == "" then "[untitled]" else b.path
     imm dirty_mark: TEXT = if b.dirty then " [*]" else ""
     imm ro_mark: TEXT = if e.read_only then " [RO]" else ""
     imm ln: NUMBER = st.row + 1
-    imm cur_line = buffer.buffer_line_at(b, st.row)
     imm dcol: NUMBER = u8.utf8_display_col(cur_line, st.col) + 1
     imm right: TEXT = f"Ln {ln}, Col {dcol} "
     mut left: TEXT = ""
@@ -394,27 +393,29 @@ task maybe_highlight_line(st: EditorState, file_row: NUMBER, line: TEXT, fallbac
             return f"{before}\x1b[7m{mid}\x1b[0m{after}"
     return maybe_color_col_mark(st, file_row, line, fallback, vcols)
 
-# Formats a single viewport row (gutter, highlighting, selection, color column).
+# Formats a single viewport row (reuses pre-split `lines`, zero redundant full-file scans).
 task format_viewport_row(
     st: EditorState,
+    lines: LIST<TEXT>,
     file_row: NUMBER,
     total: NUMBER,
     digits: NUMBER,
     vcols: NUMBER,
     use_hl: FLAG,
     show_gutter: FLAG,
+    has_qf: FLAG,
 ) -> TEXT:
     if file_row < total:
-        imm line = buffer.buffer_line_at(st.buf, file_row)
+        imm line = buffer.buffer_list_line_at(lines, file_row)
         imm o = st.opts
         imm e = st.ext
         imm eff_end: NUMBER = if o.wrap_lines then buffer.text_len(line) else st.col_offset + vcols
         imm vis_base = if use_hl then syntax.highlight_line_window(line, st.col_offset, eff_end) else buffer.text_slice(line, st.col_offset, eff_end)
         imm vis_sel = maybe_highlight_line(st, file_row, line, vis_base, vcols)
-        imm diag_msg = qfmod.qf_msg_for_line(e.qf, file_row + 1)
-        imm visible: TEXT = if diag_msg != "" and buffer.num_eq(file_row, st.row) then f"{vis_sel}  \x1b[90m// {diag_msg}\x1b[0m" else vis_sel
+        imm diag_msg: TEXT = if has_qf and buffer.num_eq(file_row, st.row) then qfmod.qf_msg_for_line(e.qf, file_row + 1) else ""
+        imm visible: TEXT = if diag_msg != "" then f"{vis_sel}  \x1b[90m// {diag_msg}\x1b[0m" else vis_sel
         if show_gutter:
-            imm mark = qfmod.qf_marker_for_line(e.qf, file_row + 1)
+            imm mark: TEXT = if has_qf then qfmod.qf_marker_for_line(e.qf, file_row + 1) else ""
             imm gutter_mark: TEXT = format_diag_marker(mark)
             imm num_str = pad_line_num(file_row + 1, digits)
             return f"{gutter_mark}\x1b[90m{num_str} \x1b[0m{visible}\x1b[K\r\n"
@@ -468,14 +469,17 @@ task render_active_palette(st: EditorState) -> TEXT:
         return f"\x1b[1;1H{body}"
     return ""
 
-# Renders the entire screen into one ANSI string buffer (flicker-free single write).
+# Renders the entire screen in ONE pass over `buffer_all_lines` with synchronized output.
 pub task render_frame(st: EditorState) -> TEXT:
     imm vrows = text_rows(st)
-    imm total = buffer.buffer_line_count(st.buf)
+    imm b = st.buf
+    imm lines = buffer.buffer_all_lines(b)
+    imm total = count of lines
     imm o = st.opts
     imm e = st.ext
     imm d = st.ide
     imm ex = d.explorer
+    imm has_qf = qfmod.qf_count(e.qf) > 0
     imm show_sidebar = ex.open and exmod.explorer_fits_terminal(st.cols)
     imm sb_w = o.sidebar_width
     imm sidebar_w: NUMBER = if show_sidebar then sb_w + 1 else 0
@@ -485,7 +489,32 @@ pub task render_frame(st: EditorState) -> TEXT:
     if vcols < 1:
         vcols = 1
 
-    imm b = st.buf
+    imm show_tabs = tabs.tabs_visible(st.tabbar)
+    imm tab_hdr: TEXT = if show_tabs then render_synced_tabline(st, b) else ""
+    imm top_offset: NUMBER = if show_tabs then 2 else 1
+    imm use_hl = syntax.is_chs_file(b.path)
+    mut frame: TEXT = f"\x1b[?2026h\x1b[?25l\x1b[H{tab_hdr}"
+    mut y: NUMBER = 0
+    while y < vrows:
+        imm file_row = st.row_offset + y
+        imm ex_txt: TEXT = if show_sidebar then exmod.explorer_render_row(ex, y, sb_w) else ""
+        imm row_txt = format_viewport_row(st, lines, file_row, total, digits, vcols, use_hl, o.show_gutter, has_qf)
+        frame = f"{frame}{ex_txt}{row_txt}"
+        y += 1
+
+    imm cur_line = buffer.buffer_list_line_at(lines, st.row)
+    imm qf_txt = qfmod.render_quickfix_panel(e.qf, st.cols)
+    imm rn_txt = rnmod.render_runner_drawer(d.runner, st.cols)
+    imm bar = render_status_bar(st, cur_line)
+    imm div = render_split_divider(st, top_offset, vrows)
+    imm overlay = render_active_palette(st)
+    imm cur_r: NUMBER = (st.row - st.row_offset) + top_offset
+    imm cur_c: NUMBER = sidebar_w + gw + (st.col - st.col_offset) + 1
+    frame = f"{frame}{qf_txt}{rn_txt}{bar}\x1b[K{div}{overlay}\x1b[{cur_r};{cur_c}H\x1b[?25h\x1b[?2026l"
+    return frame
+
+# Syncs active tab metadata and renders the tabline (only called when >1 tab is open).
+task render_synced_tabline(st: EditorState, b: buffer.TextBuffer) -> TEXT:
     imm synced_tb = tabs.tabs_store_active(
         st.tabbar,
         b.path,
@@ -496,27 +525,7 @@ pub task render_frame(st: EditorState) -> TEXT:
         st.row_offset,
         st.col_offset,
     )
-    imm tab_hdr = tabs.render_tabline(synced_tb, st.cols)
-    imm top_offset: NUMBER = if tabs.tabs_visible(synced_tb) then 2 else 1
-    imm use_hl = syntax.is_chs_file(b.path)
-    mut frame: TEXT = f"\x1b[?25l\x1b[H{tab_hdr}"
-    mut y: NUMBER = 0
-    while y < vrows:
-        imm file_row = st.row_offset + y
-        imm ex_txt: TEXT = if show_sidebar then exmod.explorer_render_row(ex, y, sb_w) else ""
-        imm row_txt = format_viewport_row(st, file_row, total, digits, vcols, use_hl, o.show_gutter)
-        frame = f"{frame}{ex_txt}{row_txt}"
-        y += 1
-
-    imm qf_txt = qfmod.render_quickfix_panel(e.qf, st.cols)
-    imm rn_txt = rnmod.render_runner_drawer(d.runner, st.cols)
-    imm bar = render_status_bar(st)
-    imm div = render_split_divider(st, top_offset, vrows)
-    imm overlay = render_active_palette(st)
-    imm cur_r: NUMBER = (st.row - st.row_offset) + top_offset
-    imm cur_c: NUMBER = sidebar_w + gw + (st.col - st.col_offset) + 1
-    frame = f"{frame}{qf_txt}{rn_txt}{bar}\x1b[K{div}{overlay}\x1b[{cur_r};{cur_c}H\x1b[?25h"
-    return frame
+    return tabs.render_tabline(synced_tb, st.cols)
 
 # Helper to update editor state with a buffer edit result (clears selection).
 task apply_edit(st: EditorState, res: buffer.EditResult, msg: TEXT) -> EditorState:

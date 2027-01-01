@@ -168,21 +168,25 @@ task idx_scan_line(idx: SymbolIndex, path: TEXT, line_no: NUMBER, raw_line: TEXT
         return idx_add(idx, extract_sym_name(rest), "Const", path, line_no, line)
     return idx
 
-# Indexes all symbol definitions in `content` for `path`.
+# Indexes all symbol definitions in `content` for `path` (O(N) using byte_at).
 pub task idx_index_text(idx: SymbolIndex, path: TEXT, content: TEXT) -> SymbolIndex:
     mut cur = idx
     imm n = ix_len(content)
+    imm sl = content[0..]
     mut start: NUMBER = 0
     mut line_no: NUMBER = 1
     mut i: NUMBER = 0
     while i < n:
-        if ix_slice(content, i, i + 1) == "\n":
-            cur = idx_scan_line(cur, path, line_no, ix_slice(content, start, i))
+        imm b = byte_at(sl, i)
+        imm is_nl = b > 9.5 and b < 10.5
+        if is_nl and i > start:
+            cur = idx_scan_line(cur, path, line_no, f"{sl[start..i]}")
+        if is_nl:
             start = i + 1
             line_no += 1
         i += 1
     if start < n:
-        cur = idx_scan_line(cur, path, line_no, ix_slice(content, start, n))
+        cur = idx_scan_line(cur, path, line_no, f"{sl[start..n]}")
     return cur
 
 # Drops all existing entries belonging to `path` and re-indexes `content`.

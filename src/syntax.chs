@@ -33,25 +33,31 @@ task syn_slice(s: TEXT, start: NUMBER, end: NUMBER) -> TEXT:
     imm out: TEXT = f"{s[lo..hi]}"
     return out
 
-# Returns true if `needle` appears in `haystack` (1-byte helper).
-task syn_has_char(haystack: TEXT, needle: TEXT) -> FLAG:
-    if syn_len(needle) != 1:
-        return false
-    imm n = syn_len(haystack)
-    mut i: NUMBER = 0
-    while i < n:
-        if syn_slice(haystack, i, i + 1) == needle:
-            return true
-        i += 1
-    return false
+# Fast ASCII byte classifiers (O(1), zero allocation, zero strlen inside loops).
+task is_digit_byte(b: NUMBER) -> FLAG:
+    return b > 47.5 and b < 57.5
+
+task is_ident_start_byte(b: NUMBER) -> FLAG:
+    if b > 64.5 and b < 90.5:
+        return true
+    if b > 96.5 and b < 122.5:
+        return true
+    return b > 94.5 and b < 95.5
+
+task is_ident_cont_byte(b: NUMBER) -> FLAG:
+    return is_ident_start_byte(b) or is_digit_byte(b)
 
 # Returns true if single-byte string `ch` is an ASCII digit.
 task is_digit(ch: TEXT) -> FLAG:
-    return syn_has_char("0123456789", ch)
+    if syn_len(ch) < 0.5:
+        return false
+    return is_digit_byte(byte_at(ch, 0))
 
 # Returns true if single-byte string `ch` can start an identifier.
 task is_ident_start(ch: TEXT) -> FLAG:
-    return syn_has_char("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_", ch)
+    if syn_len(ch) < 0.5:
+        return false
+    return is_ident_start_byte(byte_at(ch, 0))
 
 # Returns true if single-byte string `ch` can continue an identifier.
 task is_ident_cont(ch: TEXT) -> FLAG:
