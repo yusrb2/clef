@@ -17,12 +17,16 @@ import "./complete.chs" as cpmod
 import "./fmt.chs" as fmmod
 import "./explorer.chs" as exmod
 import "./runner.chs" as rnmod
+import "./async.chs" as asmod
+import "./grep.chs" as grmod
+import "./recovery.chs" as rvmod
 
 # Interactive prompt mode shown in the status bar area or floating palette overlay.
 pub enum PromptMode:
     None
     GotoLine
     Find
+    ProjectGrep
     SaveAs
     PaletteFiles
     PaletteCmds
@@ -320,6 +324,7 @@ task render_status_bar(st: EditorState) -> TEXT:
     match st.prompt_mode:
         PromptMode.GotoLine -> left = f" Go to line: {st.prompt_input}"
         PromptMode.Find -> left = f" Find: {st.prompt_input}"
+        PromptMode.ProjectGrep -> left = f" Grep (.chs): {st.prompt_input}"
         PromptMode.SaveAs -> left = f" Save as: {st.prompt_input}"
         PromptMode.PaletteFiles -> left = f" Quick Open: {st.prompt_input}"
         PromptMode.PaletteCmds -> left = f" Command: {st.prompt_input}"
@@ -327,7 +332,7 @@ task render_status_bar(st: EditorState) -> TEXT:
         PromptMode.ReplaceQuery -> left = f" Replace find: {st.prompt_input}"
         PromptMode.ReplaceWith -> left = f" Replace '{st.last_query}' with: {st.prompt_input}"
         PromptMode.ReplaceConfirm -> left = f" '{st.last_query}' -> '{st.prompt_input}' [y:Replace n:Skip a:All Esc:Done]"
-        PromptMode.None -> left = f" {file_label}{dirty_mark}{ro_mark}  |  {st.status_msg}"
+        PromptMode.None -> left = f" {file_label}{dirty_mark}{ro_mark}  |  {status_or_sig(st, cur_line)}"
     imm avail = st.cols - buffer.text_len(right)
     mut ltrim: TEXT = left
     if avail > 0 and buffer.text_len(ltrim) > avail:
@@ -337,6 +342,16 @@ task render_status_bar(st: EditorState) -> TEXT:
         gap = 0
     imm filler = make_spaces(gap)
     return f"\x1b[7m{ltrim}{filler}{right}\x1b[0m"
+
+# Shows live function signature help in the status bar when cursor is inside `fn(|)`.
+task status_or_sig(st: EditorState, cur_line: TEXT) -> TEXT:
+    imm call_name = cpmod.enclosing_call_name(cur_line, st.col)
+    if call_name != "":
+        imm d = st.ide
+        imm hit = ixmod.idx_lookup(d.symbols, call_name)
+        if hit.found and hit.sig != "":
+            return hit.sig
+    return st.status_msg
 
 # Renders a subtle vertical color column marker when `color_column` falls inside the viewport.
 task maybe_color_col_mark(st: EditorState, file_row: NUMBER, line: TEXT, vis: TEXT, vcols: NUMBER) -> TEXT:
@@ -692,6 +707,7 @@ task handle_save(st: EditorState) -> EditorState:
         split_pending: false,
     )
     imm save_msg: TEXT = if bad_ln > 0 then f"Saved {saved.path} (indent!=4 at Ln {bad_ln})" else f"Saved {saved.path}"
+    rvmod.recovery_clear(rvmod.recovery_path_for(saved.path))
     return EditorState(
         buf: saved,
         tabbar: st.tabbar,
@@ -940,6 +956,7 @@ task submit_prompt(st: EditorState) -> EditorState:
     match st.prompt_mode:
         PromptMode.GotoLine -> return submit_goto_line(st)
         PromptMode.Find -> return submit_find(st)
+        PromptMode.ProjectGrep -> return submit_project_grep(st)
         PromptMode.SaveAs -> return submit_save_as(st)
         PromptMode.PaletteFiles -> return submit_palette_file(st)
         PromptMode.PaletteCmds -> return submit_palette_cmd(st)
@@ -1683,6 +1700,10 @@ task handle_normal_key_inner(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.CtrlW -> return set_split_pending(st)
         term.KeyKind.CtrlG -> return enter_prompt(st, PromptMode.GotoLine, "")
         term.KeyKind.CtrlF -> return enter_prompt(st, PromptMode.Find, st.last_query)
+        term.KeyKind.ProjectGrep -> return enter_prompt(st, PromptMode.ProjectGrep, st.last_query)
+        term.KeyKind.CtrlD -> return handle_ctrl_d(st)
+        term.KeyKind.CtrlJ -> return handle_join_lines(st)
+        term.KeyKind.MatchBracket -> return handle_match_bracket(st)
         term.KeyKind.CtrlH -> return enter_prompt(st, PromptMode.ReplaceQuery, st.last_query)
         term.KeyKind.CtrlP -> return open_palette(st, PromptMode.PaletteFiles)
         term.KeyKind.CmdPalette -> return open_palette(st, PromptMode.PaletteCmds)
@@ -2039,7 +2060,132 @@ task handle_char(st: EditorState, ch: TEXT) -> EditorState:
     imm e = st.ext
     if e.read_only:
         return ro_blocked(st)
-    return apply_edit(st, buffer.buffer_insert_char(st.buf, st.row, st.col, ch), "")
+    imm b = st.buf
+    imm line = buffer.buffer_line_at(b, st.row)
+    # Overtype closing delimiter if already right after the cursor.
+    if eu.is_closing_delim(ch) and buffer.text_slice(line, st.col, st.col + 1) == ch:
+        return move_cursor(st, st.row, st.col + 1)
+    # Auto-pair / surround selection for opening delimiters.
+    imm closer = eu.closing_pair_for(ch)
+    if closer != "" and selmod.sel_has_range(e.sel):
+        imm norm = selmod.sel_normalize(e.sel)
+        imm inner = buffer.buffer_extract_range(b, norm.start_row, norm.start_col, norm.end_row, norm.end_col)
+        imm wrapped: TEXT = f"{ch}{inner}{closer}"
+        imm del_res = buffer.buffer_delete_range(b, norm.start_row, norm.start_col, norm.end_row, norm.end_col)
+        return apply_edit(st, buffer.buffer_insert_char(del_res.buf, del_res.row, del_res.col, wrapped), "")
+    if closer != "":
+        imm pair_txt: TEXT = f"{ch}{closer}"
+        imm res = buffer.buffer_insert_char(b, st.row, st.col, pair_txt)
+        return apply_edit(st, buffer.EditResult(buf: res.buf, row: res.row, col: res.col - 1), "")
+    return apply_edit(st, buffer.buffer_insert_char(b, st.row, st.col, ch), "")
+
+# Runs project-wide grep and populates the Quickfix panel.
+task submit_project_grep(st: EditorState) -> EditorState:
+    imm q = st.prompt_input
+    if q == "":
+        return cancel_prompt(st)
+    imm raw = grmod.grep_project_raw(q)
+    imm qf_txt = grmod.grep_to_quickfix_text(raw)
+    imm qf = qfmod.qf_parse_output(qf_txt)
+    imm e = st.ext
+    imm next_ext = EditorExtras(
+        sel: e.sel,
+        clipboard: e.clipboard,
+        qf: qf,
+        read_only: e.read_only,
+        loaded_mtime: e.loaded_mtime,
+        mtime_warned: e.mtime_warned,
+        split_mode: e.split_mode,
+        active_pane: e.active_pane,
+        split_pending: false,
+    )
+    imm hits = qfmod.qf_count(qf)
+    imm msg: TEXT = if hits > 0 then f"{hits} grep match(es)" else f"No grep matches: {q}"
+    return with_ext(st, next_ext, msg)
+
+# Ctrl+D : Selects word under cursor or jumps to its next occurrence.
+task handle_ctrl_d(st: EditorState) -> EditorState:
+    imm b = st.buf
+    imm line = buffer.buffer_line_at(b, st.row)
+    imm word = cpmod.word_at_col(line, st.col)
+    if word == "":
+        return st
+    imm hit = buffer.buffer_find_forward(b, word, st.row, st.col + 1)
+    if not hit.found:
+        return move_cursor_with_msg(st, st.row, st.col, f"Selected '{word}'")
+    imm e = st.ext
+    imm wlen = buffer.text_len(word)
+    imm next_sel = selmod.Selection(active: true, anchor_row: hit.row, anchor_col: hit.col, end_row: hit.row, end_col: hit.col + wlen)
+    imm next_ext = EditorExtras(
+        sel: next_sel,
+        clipboard: e.clipboard,
+        qf: e.qf,
+        read_only: e.read_only,
+        loaded_mtime: e.loaded_mtime,
+        mtime_warned: e.mtime_warned,
+        split_mode: e.split_mode,
+        active_pane: e.active_pane,
+        split_pending: false,
+    )
+    return scroll_to_cursor(EditorState(
+        buf: b,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: next_ext,
+        ide: st.ide,
+        row: hit.row,
+        col: hit.col + wlen,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: f"Next '{word}'",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: word,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    ))
+
+# Ctrl+J : Joins current line with the next line cleanly.
+task handle_join_lines(st: EditorState) -> EditorState:
+    imm e = st.ext
+    if e.read_only:
+        return ro_blocked(st)
+    imm b = st.buf
+    imm total = buffer.buffer_line_count(b)
+    if st.row >= total - 1:
+        return st
+    imm cur = buffer.buffer_line_at(b, st.row)
+    imm nxt = buffer.buffer_line_at(b, st.row + 1)
+    imm joined = eu.join_lines_text(cur, nxt)
+    imm full = buffer.buffer_to_text(b)
+    imm offs = buffer.buffer_line_offsets(b)
+    imm s_off = buffer.buffer_offset_for_row(offs, st.row)
+    imm e_off = s_off + buffer.text_len(cur) + 1 + buffer.text_len(nxt)
+    imm del_res = buffer.buffer_delete_range(b, st.row, 0, st.row + 1, buffer.text_len(nxt))
+    imm ins_res = buffer.buffer_insert_char(del_res.buf, st.row, 0, joined)
+    imm _unused = full
+    imm _unused2 = e_off
+    return apply_edit(st, ins_res, "Joined lines")
+
+# Alt+M : Jumps to matching `( )`, `[ ]`, or `{ }` bracket.
+task handle_match_bracket(st: EditorState) -> EditorState:
+    imm b = st.buf
+    imm full = buffer.buffer_to_text(b)
+    imm offs = buffer.buffer_line_offsets(b)
+    imm cur_off = buffer.buffer_offset_for_row(offs, st.row) + st.col
+    imm match_off = eu.find_matching_bracket(full, cur_off)
+    if match_off < 0:
+        return move_cursor_with_msg(st, st.row, st.col, "No matching bracket")
+    mut r: NUMBER = 0
+    imm n_offs = count of offs
+    while r + 1 < n_offs and buffer.buffer_offset_for_row(offs, r + 1) <= match_off:
+        r += 1
+    imm c = match_off - buffer.buffer_offset_for_row(offs, r)
+    return move_cursor_with_msg(st, r, c, "Matched bracket")
 
 task set_split_pending(st: EditorState) -> EditorState:
     imm e = st.ext
@@ -2199,6 +2345,19 @@ pub task read_next_key() -> term.KeyEvent:
 # Returns true if the event should be processed and trigger a redraw.
 pub task is_actionable_event(ev: term.KeyEvent) -> FLAG:
     return ev.kind != term.KeyKind.None
+
+# Starts a non-blocking async `chant check <path>` subprocess.
+#[must_close]
+pub task start_async_check(path: TEXT) -> asmod.AsyncState:
+    return asmod.async_start_check(path)
+
+# Polls an active async check job (0 running, 1 done, -1 idle).
+pub task poll_async_check(job: asmod.AsyncState) -> NUMBER:
+    return asmod.async_poll(job)
+
+# Deterministically closes and reaps an async check job.
+pub task close_async_check(job: asmod.AsyncState):
+    asmod.async_close(job)
 
 # Writes one complete ANSI frame buffer in a single write() loop.
 pub task flush_frame(frame: TEXT):
