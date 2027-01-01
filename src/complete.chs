@@ -124,3 +124,21 @@ pub task expand_snippet(trigger: TEXT, indent: TEXT) -> TEXT:
         "match" -> return f"match value:\n{indent}    _ -> return"
         "for" -> return f"for item in items:\n{indent}    continue"
         _ -> return ""
+
+# Extracts the enclosing function name when cursor is inside `name(|)` for Live Signature Help.
+pub task enclosing_call_name(line: TEXT, col: NUMBER) -> TEXT:
+    imm n = cp_len(line)
+    mut i: NUMBER = col - 1
+    if i >= n:
+        i = n - 1
+    mut depth: NUMBER = 0
+    while i >= 0:
+        imm ch = cp_slice(line, i, i + 1)
+        if ch == "(" and depth <= 0:
+            return word_prefix_at(line, i)
+        if ch == "(" and depth > 0:
+            depth -= 1
+        if ch == ")":
+            depth += 1
+        i -= 1
+    return ""

@@ -20,3 +20,8 @@ test "expand_snippet expands Chant templates with 4-space indentation":
     imm s2 = cp.expand_snippet("func", "")
     assert s2 != ""
     assert_eq(cp.expand_snippet("unknown", ""), "")
+
+test "enclosing_call_name detects function name for live signature help":
+    assert_eq(cp.enclosing_call_name("greet(a, b", 10), "greet")
+    assert_eq(cp.enclosing_call_name("outer(inner(1), ", 16), "outer")
+    assert_eq(cp.enclosing_call_name("plain text", 5), "")
