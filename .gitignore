@@ -1,0 +1,13 @@
+# Build outputs
+clef
+clef.exe
+build/
+*.o
+*.c.tmp
+*.c.bak
+
+# Editor & temp files
+*.tmp
+*.swp
+*~
+.DS_Store

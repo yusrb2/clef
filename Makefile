@@ -1,0 +1,32 @@
+CC ?= cc
+CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wno-unused-function
+CHANT ?= /home/yusrTix/Projects/chant-lang/target/debug/chant
+
+BUILD_DIR := build
+TARGET := clef
+MAIN_CHS := src/main.chs
+BUF_TEST := tests/buffer_test.chs
+EMIT_C := $(BUILD_DIR)/clef.c
+SHIM_C := src/term_posix.c
+
+.PHONY: all check test fmt-check build clean
+
+all: build
+
+fmt-check:
+	$(CHANT) fmt --check src/term.chs src/buffer.chs src/view.chs src/main.chs $(BUF_TEST)
+
+check:
+	$(CHANT) check --strict $(MAIN_CHS)
+
+test:
+	$(CHANT) test $(BUF_TEST)
+
+build:
+	@mkdir -p $(BUILD_DIR)
+	python3 scripts/bundle.py
+	$(CHANT) build $(BUILD_DIR)/clef_bundle.chs --emit-c=$(EMIT_C) || test -f $(EMIT_C)
+	$(CC) $(CFLAGS) $(EMIT_C) $(SHIM_C) -o $(TARGET)
+
+clean:
+	rm -rf $(BUILD_DIR) $(TARGET)

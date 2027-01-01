@@ -1,0 +1,189 @@
+# src/term.chs — Raw POSIX terminal mode, SIGWINCH resize polling, keyboard parser, and ANSI batch writer.
+
+extern "C" task clef_term_enter_raw() -> INT
+extern "C" task clef_term_restore()
+extern "C" task clef_term_rows() -> INT
+extern "C" task clef_term_cols() -> INT
+extern "C" task clef_term_poll_resize() -> INT
+extern "C" task clef_term_read_byte() -> INT
+extern "C" task clef_term_write_cstr(ptr: PTR) -> INT
+
+# Printable ASCII table (codes 32..=126) for zero-allocation single-byte slicing.
+const ASCII_PRINTABLE: TEXT = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+# Canonical keyboard event kinds parsed from raw terminal byte streams.
+pub enum KeyKind:
+    None
+    Resize
+    Char
+    Enter
+    Backspace
+    Delete
+    Tab
+    Esc
+    Up
+    Down
+    Left
+    Right
+    Home
+    End
+    PageUp
+    PageDown
+    CtrlS
+    CtrlQ
+    CtrlG
+    CtrlF
+    CtrlC
+    Eof
+
+# Parsed keyboard event with optional printable character payload.
+pub record KeyEvent:
+    kind: KeyKind
+    code: NUMBER
+    ch: TEXT
+
+# Terminal dimensions in character cells.
+pub record TermSize:
+    rows: NUMBER
+    cols: NUMBER
+
+# Owned raw-mode terminal guard handle. Always pair with `defer term_close(term)`.
+pub record TermGuard:
+    active: FLAG
+
+# Converts a small signed INT from the POSIX FFI boundary into Chant NUMBER.
+task int_to_num(val: INT) -> NUMBER:
+    imm zero: INT = 0
+    imm one: INT = 1
+    mut step: INT = val
+    mut acc: NUMBER = 0
+    if step < zero:
+        while step < zero:
+            acc -= 1
+            step += one
+        return acc
+    while step > zero:
+        acc += 1
+        step -= one
+    return acc
+
+# Converts a printable ASCII byte (32..=126) into a 1-byte TEXT string.
+pub task ascii_char(code: NUMBER) -> TEXT:
+    if code < 32 or code > 126:
+        return ""
+    imm idx: NUMBER = code - 32
+    imm out: TEXT = f"{ASCII_PRINTABLE[idx..idx + 1]}"
+    return out
+
+# Enters POSIX raw mode and switches to the alternate screen buffer.
+#[must_close]
+pub task term_open() -> TermGuard:
+    imm rc: INT = clef_term_enter_raw()
+    imm zero: INT = 0
+    if rc != zero:
+        return TermGuard(active: false)
+    return TermGuard(active: true)
+
+# Restores original terminal attributes, shows the cursor, and exits the alternate screen.
+pub task term_close(term: TermGuard):
+    if term.active:
+        clef_term_restore()
+
+# Queries the current terminal window size via ioctl(TIOCGWINSZ).
+pub task term_size() -> TermSize:
+    mut rows: NUMBER = int_to_num(clef_term_rows())
+    mut cols: NUMBER = int_to_num(clef_term_cols())
+    if rows < 2:
+        rows = 2
+    if cols < 10:
+        cols = 10
+    return TermSize(rows: rows, cols: cols)
+
+# Returns true if SIGWINCH fired since the last check.
+pub task term_poll_resize() -> FLAG:
+    imm flag: INT = clef_term_poll_resize()
+    imm zero: INT = 0
+    return flag != zero
+
+# Writes an entire ANSI frame buffer in a single write() loop to prevent flicker.
+pub task term_write(frame: TEXT):
+    imm _n: INT = clef_term_write_cstr(c_str(frame))
+
+# Reads one byte from raw stdin: >=0 byte value, -1 timeout, -2 EOF/error.
+task read_raw_byte() -> NUMBER:
+    return int_to_num(clef_term_read_byte())
+
+# Parses an escape sequence after consuming leading ESC (0x1B).
+task parse_escape_seq() -> KeyEvent:
+    imm b1 = read_raw_byte()
+    if b1 < 0:
+        return KeyEvent(kind: KeyKind.Esc, code: 27, ch: "")
+    match b1:
+        91 -> return parse_csi_seq()
+        79 -> return parse_ss3_seq()
+        _ -> return KeyEvent(kind: KeyKind.Esc, code: 27, ch: "")
+
+# Parses an SS3 sequence after consuming ESC 'O'.
+task parse_ss3_seq() -> KeyEvent:
+    imm b2 = read_raw_byte()
+    match b2:
+        72 -> return KeyEvent(kind: KeyKind.Home, code: 0, ch: "")
+        70 -> return KeyEvent(kind: KeyKind.End, code: 0, ch: "")
+        _ -> return KeyEvent(kind: KeyKind.Esc, code: 27, ch: "")
+
+# Parses a CSI sequence after consuming ESC '['.
+task parse_csi_seq() -> KeyEvent:
+    imm b2 = read_raw_byte()
+    if b2 < 0:
+        return KeyEvent(kind: KeyKind.Esc, code: 27, ch: "")
+    match b2:
+        65 -> return KeyEvent(kind: KeyKind.Up, code: 0, ch: "")
+        66 -> return KeyEvent(kind: KeyKind.Down, code: 0, ch: "")
+        67 -> return KeyEvent(kind: KeyKind.Right, code: 0, ch: "")
+        68 -> return KeyEvent(kind: KeyKind.Left, code: 0, ch: "")
+        72 -> return KeyEvent(kind: KeyKind.Home, code: 0, ch: "")
+        70 -> return KeyEvent(kind: KeyKind.End, code: 0, ch: "")
+        49 -> return parse_tilde_key(KeyKind.Home)
+        51 -> return parse_tilde_key(KeyKind.Delete)
+        52 -> return parse_tilde_key(KeyKind.End)
+        53 -> return parse_tilde_key(KeyKind.PageUp)
+        54 -> return parse_tilde_key(KeyKind.PageDown)
+        55 -> return parse_tilde_key(KeyKind.Home)
+        56 -> return parse_tilde_key(KeyKind.End)
+        _ -> return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+
+# Consumes trailing '~' for VT/xterm extended navigation keys.
+task parse_tilde_key(kind: KeyKind) -> KeyEvent:
+    imm tail = read_raw_byte()
+    match tail:
+        126 -> return KeyEvent(kind: kind, code: 0, ch: "")
+        _ -> return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+
+# Reads the next keyboard or resize event from the terminal.
+pub task term_read_key() -> KeyEvent:
+    imm b = read_raw_byte()
+    if b < -1.5:
+        return KeyEvent(kind: KeyKind.Eof, code: 0, ch: "")
+    if b < 0:
+        if term_poll_resize():
+            return KeyEvent(kind: KeyKind.Resize, code: 0, ch: "")
+        return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+    match b:
+        3 -> return KeyEvent(kind: KeyKind.CtrlC, code: 3, ch: "")
+        6 -> return KeyEvent(kind: KeyKind.CtrlF, code: 6, ch: "")
+        7 -> return KeyEvent(kind: KeyKind.CtrlG, code: 7, ch: "")
+        8 -> return KeyEvent(kind: KeyKind.Backspace, code: 8, ch: "")
+        9 -> return KeyEvent(kind: KeyKind.Tab, code: 9, ch: "")
+        10 -> return KeyEvent(kind: KeyKind.Enter, code: 10, ch: "")
+        13 -> return KeyEvent(kind: KeyKind.Enter, code: 13, ch: "")
+        17 -> return KeyEvent(kind: KeyKind.CtrlQ, code: 17, ch: "")
+        19 -> return KeyEvent(kind: KeyKind.CtrlS, code: 19, ch: "")
+        27 -> return parse_escape_seq()
+        127 -> return KeyEvent(kind: KeyKind.Backspace, code: 127, ch: "")
+        _ -> return decode_printable_or_none(b)
+
+# Maps printable ASCII byte codes to Char events and ignores other control bytes.
+task decode_printable_or_none(b: NUMBER) -> KeyEvent:
+    if b >= 32 and b <= 126:
+        return KeyEvent(kind: KeyKind.Char, code: b, ch: ascii_char(b))
+    return KeyEvent(kind: KeyKind.None, code: b, ch: "")
