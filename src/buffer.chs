@@ -763,6 +763,44 @@ pub task buffer_redo(buf: TextBuffer, row: NUMBER, col: NUMBER) -> EditResult:
     imm full = buffer_to_text(final_buf)
     return EditResult(buf: final_buf, row: offset_to_row(full, next_pos), col: offset_to_col(full, next_pos))
 
+# Extracts text between normalized (start_row, start_col) and (end_row, end_col).
+pub task buffer_extract_range(buf: TextBuffer, sr: NUMBER, sc: NUMBER, er: NUMBER, ec: NUMBER) -> TEXT:
+    imm full = buffer_to_text(buf)
+    imm s_off = row_col_to_offset(full, sr, sc)
+    imm e_off = row_col_to_offset(full, er, ec)
+    if e_off <= s_off:
+        return ""
+    return text_slice(full, s_off, e_off)
+
+# Deletes text between normalized (start_row, start_col) and (end_row, end_col), recorded for Undo.
+pub task buffer_delete_range(buf: TextBuffer, sr: NUMBER, sc: NUMBER, er: NUMBER, ec: NUMBER) -> EditResult:
+    imm full = buffer_to_text(buf)
+    imm s_off = row_col_to_offset(full, sr, sc)
+    imm e_off = row_col_to_offset(full, er, ec)
+    if e_off <= s_off:
+        return EditResult(buf: buf, row: sr, col: sc)
+    return record_delete(buf, s_off, e_off - s_off, sr, sc)
+
+# Returns the disk modification timestamp (mtime) of `path`, or 0 if missing/unreadable.
+pub task buffer_disk_mtime(path: TEXT) -> NUMBER:
+    if path == "" or path does not exist:
+        return 0
+    capture exec ["stat", "-c", "%Y", path] = out or:
+        return 0
+    imm cleaned = trim out
+    to number cleaned = ts or:
+        return 0
+    return ts
+
+# Returns true if the file at `path` has a newer/different mtime on disk than `expected_mtime`.
+pub task buffer_mtime_changed(path: TEXT, expected_mtime: NUMBER) -> FLAG:
+    if path == "" or expected_mtime <= 0:
+        return false
+    imm cur = buffer_disk_mtime(path)
+    if cur <= 0:
+        return false
+    return (cur - expected_mtime) > 0.001 or (expected_mtime - cur) > 0.001
+
 # Finds the first occurrence of `query` in `haystack` starting at or after `start_col`.
 # Returns -1 if not found.
 pub task find_in_line(haystack: TEXT, query: TEXT, start_col: NUMBER) -> NUMBER:

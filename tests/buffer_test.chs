@@ -187,3 +187,17 @@ test "replace_all replaces every non-overlapping match cleanly":
     assert_eq(buffer.buffer_to_text(rep.buf), "qux! bar qux! baz qux!")
     imm rb = rep.buf
     assert rb.dirty == true
+
+test "extract_range and delete_range support multi-line cut and undo":
+    imm b0 = buffer.buffer_empty()
+    imm r1 = buffer.buffer_insert_char(b0, 0, 0, "line1")
+    imm r2 = buffer.buffer_insert_newline(r1.buf, 0, 5)
+    imm r3 = buffer.buffer_insert_char(r2.buf, 1, 0, "line2")
+    imm r4 = buffer.buffer_insert_newline(r3.buf, 1, 5)
+    imm r5 = buffer.buffer_insert_char(r4.buf, 2, 0, "line3")
+    imm copied = buffer.buffer_extract_range(r5.buf, 0, 3, 2, 2)
+    assert_eq(copied, "e1\nline2\nli")
+    imm cut = buffer.buffer_delete_range(r5.buf, 0, 3, 2, 2)
+    assert_eq(buffer.buffer_to_text(cut.buf), "linne3")
+    imm undone = buffer.buffer_undo(cut.buf, cut.row, cut.col)
+    assert_eq(buffer.buffer_to_text(undone.buf), "line1\nline2\nline3")

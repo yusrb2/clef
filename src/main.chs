@@ -1,4 +1,4 @@
-# src/main.chs — Entry point, CLI args (`--resume` & multi-file), raw-mode defer guard, and main loop.
+# src/main.chs — Entry point, CLI args (`--resume`, `--readonly`/`-R`, multi-file), defer guard, main loop.
 
 import "./view.chs" as view
 
@@ -21,14 +21,17 @@ task run_editor(initial: view.EditorState):
 task init_editor_state() -> view.EditorState:
     mut file_paths: LIST<TEXT> = []
     mut resume_mode: FLAG = false
+    mut read_only: FLAG = false
     for a in args:
         if a == "--resume":
             resume_mode = true
-        else:
+        if a == "--readonly" or a == "-R":
+            read_only = true
+        if a != "--resume" and a != "--readonly" and a != "-R":
             add a to file_paths
     if resume_mode and (file_paths is empty):
-        return view.open_resumed_session()
-    return view.open_initial_files(file_paths)
+        return view.open_resumed_session_ro(read_only)
+    return view.open_initial_files_ro(file_paths, read_only)
 
 # Enters raw mode with deterministic `defer view.close_terminal(guard)` cleanup.
 task main():
