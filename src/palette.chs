@@ -60,6 +60,7 @@ pub task palette_commands() -> LIST<TEXT>:
     add "Reload File" to cmds
     add "Switch Line Ending LF/CRLF" to cmds
     add "Toggle Wrap" to cmds
+    add "Run chant check" to cmds
     return cmds
 
 # Returns true if a relative path should be hidden from Quick Switcher.
