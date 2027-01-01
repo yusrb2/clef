@@ -12,10 +12,10 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parent.parent
-ORDER = ["src/term.chs", "src/buffer.chs", "src/view.chs", "src/main.chs"]
+ORDER = ["src/term.chs", "src/buffer.chs", "src/syntax.chs", "src/view.chs", "src/main.chs"]
 OUT = ROOT / "build" / "clef_bundle.chs"
 
-ALIAS_RE = re.compile(r"\b(?:term|buffer|view)\.")
+ALIAS_RE = re.compile(r"\b(?:term|buffer|syntax|view)\.")
 IMPORT_RE = re.compile(r'^\s*import\s+"[^"]+"\s+as\s+\w+\s*$')
 
 
@@ -27,7 +27,7 @@ def main() -> None:
     for rel in ORDER:
         src = (ROOT / rel).read_text(encoding="utf-8")
         lines: list[str] = [f"\n# --- {rel} ---\n"]
-        strip_aliases = rel in ("src/view.chs", "src/main.chs")
+        strip_aliases = rel in ("src/syntax.chs", "src/view.chs", "src/main.chs")
         for line in src.splitlines():
             if IMPORT_RE.match(line):
                 continue

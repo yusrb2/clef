@@ -2,6 +2,7 @@
 
 import "./term.chs" as term
 import "./buffer.chs" as buffer
+import "./syntax.chs" as syntax
 
 # Interactive prompt mode shown in the status bar area.
 pub enum PromptMode:
@@ -162,13 +163,15 @@ pub task render_frame(st: EditorState) -> TEXT:
     if vcols < 1:
         vcols = 1
 
+    imm b = st.buf
+    imm use_hl = syntax.is_chs_file(b.path)
     mut frame: TEXT = "\x1b[?25l\x1b[H"
     mut y: NUMBER = 0
     while y < vrows:
         imm file_row = st.row_offset + y
         if file_row < total:
             imm line = buffer.buffer_line_at(st.buf, file_row)
-            imm visible = buffer.text_slice(line, st.col_offset, st.col_offset + vcols)
+            imm visible = if use_hl then syntax.highlight_line_window(line, st.col_offset, st.col_offset + vcols) else buffer.text_slice(line, st.col_offset, st.col_offset + vcols)
             imm num_str = pad_line_num(file_row + 1, digits)
             frame = f"{frame}\x1b[90m{num_str} \x1b[0m{visible}\x1b[K\r\n"
         else:
