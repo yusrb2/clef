@@ -3,6 +3,7 @@
 import "./term.chs" as term
 import "./buffer.chs" as buffer
 import "./syntax.chs" as syntax
+import "./edit_utils.chs" as eu
 
 # Interactive prompt mode shown in the status bar area.
 pub enum PromptMode:
@@ -546,15 +547,16 @@ task handle_normal_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.CtrlF -> return enter_prompt(st, PromptMode.Find, st.last_query)
         term.KeyKind.CtrlZ -> return handle_undo(st)
         term.KeyKind.CtrlY -> return handle_redo(st)
+        term.KeyKind.CtrlSlash -> return handle_toggle_comment(st)
         term.KeyKind.Up -> return move_cursor(st, st.row - 1, st.col)
         term.KeyKind.Down -> return move_cursor(st, st.row + 1, st.col)
         term.KeyKind.Left -> return move_left(st)
         term.KeyKind.Right -> return move_right(st)
-        term.KeyKind.Home -> return move_cursor(st, st.row, 0)
+        term.KeyKind.Home -> return handle_smart_home(st)
         term.KeyKind.End -> return move_cursor(st, st.row, buffer.buffer_line_len(st.buf, st.row))
         term.KeyKind.PageUp -> return move_cursor(st, st.row - vrows, st.col)
         term.KeyKind.PageDown -> return move_cursor(st, st.row + vrows, st.col)
-        term.KeyKind.Enter -> return apply_edit(st, buffer.buffer_insert_newline(st.buf, st.row, st.col), "")
+        term.KeyKind.Enter -> return handle_auto_indent_enter(st)
         term.KeyKind.Backspace -> return apply_edit(st, buffer.buffer_delete_char(st.buf, st.row, st.col), "")
         term.KeyKind.Delete -> return apply_edit(st, buffer.buffer_delete_forward(st.buf, st.row, st.col), "")
         term.KeyKind.Tab -> return apply_edit(st, buffer.buffer_insert_char(st.buf, st.row, st.col, "    "), "")
@@ -572,6 +574,30 @@ task handle_redo(st: EditorState) -> EditorState:
     if not buffer.buffer_can_redo(st.buf):
         return st
     return apply_edit(st, buffer.buffer_redo(st.buf, st.row, st.col), "Redo")
+
+# Inserts a newline inheriting leading indentation from the current line.
+task handle_auto_indent_enter(st: EditorState) -> EditorState:
+    imm cur_line = buffer.buffer_line_at(st.buf, st.row)
+    imm indent = eu.leading_indent(cur_line)
+    imm payload: TEXT = f"\n{indent}"
+    return apply_edit(st, buffer.buffer_insert_char(st.buf, st.row, st.col, payload), "")
+
+# Jumps to first non-whitespace column, or column 0 on second press.
+task handle_smart_home(st: EditorState) -> EditorState:
+    imm cur_line = buffer.buffer_line_at(st.buf, st.row)
+    imm target = eu.smart_home_col(cur_line, st.col)
+    return move_cursor(st, st.row, target)
+
+# Toggles a line comment prefix on the current line (preserving indentation).
+task handle_toggle_comment(st: EditorState) -> EditorState:
+    imm b = st.buf
+    imm cur_line = buffer.buffer_line_at(b, st.row)
+    imm prefix = eu.comment_prefix_for(b.path)
+    imm updated = eu.toggle_comment_line(cur_line, prefix)
+    if updated == cur_line:
+        return st
+    imm next_col = eu.adjust_comment_col(cur_line, updated, st.col)
+    return apply_edit(st, buffer.buffer_replace_line(b, st.row, updated, next_col), "")
 
 # Loads an optional path or initializes an empty buffer (keeps main.chs free of diamond imports).
 pub task open_initial_state(file_path: TEXT) -> EditorState:

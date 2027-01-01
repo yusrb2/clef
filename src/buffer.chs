@@ -568,6 +568,26 @@ pub task buffer_insert_newline(buf: TextBuffer, row: NUMBER, col: NUMBER) -> Edi
     imm pos = row_col_to_offset(full, row, col)
     return record_insert(buf, pos, "\n", row, col)
 
+# Replaces the contents of `row` with `new_text` and places cursor at `next_col`.
+# Records delete + insert in the Piece Table undo log so it reverts cleanly.
+pub task buffer_replace_line(buf: TextBuffer, row: NUMBER, new_text: TEXT, next_col: NUMBER) -> EditResult:
+    imm full = buffer_to_text(buf)
+    imm total_rows = buffer_line_count(buf)
+    imm r = clamp_num(row, 0, total_rows - 1)
+    imm old_line = buffer_line_at(buf, r)
+    if old_line == new_text:
+        return EditResult(buf: buf, row: r, col: clamp_num(next_col, 0, text_len(new_text)))
+    imm start_off = row_col_to_offset(full, r, 0)
+    imm old_len = text_len(old_line)
+    mut cur = buf
+    if old_len > 0:
+        imm d_res = record_delete(cur, start_off, old_len, r, next_col)
+        cur = d_res.buf
+    if text_len(new_text) > 0:
+        imm i_res = record_insert(cur, start_off, new_text, r, next_col)
+        cur = i_res.buf
+    return EditResult(buf: cur, row: r, col: clamp_num(next_col, 0, text_len(new_text)))
+
 # Deletes one byte before (`row`, `col`), joining with the previous line when `col == 0`.
 pub task buffer_delete_char(buf: TextBuffer, row: NUMBER, col: NUMBER) -> EditResult:
     imm full = buffer_to_text(buf)

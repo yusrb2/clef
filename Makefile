@@ -7,6 +7,7 @@ TARGET := clef
 MAIN_CHS := src/main.chs
 BUF_TEST := tests/buffer_test.chs
 SYN_TEST := tests/syntax_test.chs
+EU_TEST := tests/edit_utils_test.chs
 EMIT_C := $(BUILD_DIR)/clef.c
 SHIM_C := src/term_posix.c
 
@@ -15,7 +16,7 @@ SHIM_C := src/term_posix.c
 all: build
 
 fmt-check:
-	$(CHANT) fmt --check src/term.chs src/buffer.chs src/syntax.chs src/view.chs src/main.chs $(BUF_TEST) $(SYN_TEST)
+	$(CHANT) fmt --check src/term.chs src/buffer.chs src/syntax.chs src/edit_utils.chs src/view.chs src/main.chs $(BUF_TEST) $(SYN_TEST) $(EU_TEST)
 
 check:
 	$(CHANT) check --strict $(MAIN_CHS)
@@ -23,6 +24,7 @@ check:
 test:
 	$(CHANT) test $(BUF_TEST)
 	$(CHANT) test $(SYN_TEST)
+	$(CHANT) test $(EU_TEST)
 
 build:
 	@mkdir -p $(BUILD_DIR)
