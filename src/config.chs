@@ -8,10 +8,11 @@ pub record ClefConfig:
     soft_wrap: FLAG
     color_column: NUMBER
     format_on_save: FLAG
+    sidebar_width: NUMBER
 
 # Default configuration values.
 pub task config_default() -> ClefConfig:
-    return ClefConfig(tab_width: 4, show_gutter: true, soft_wrap: false, color_column: 80, format_on_save: false)
+    return ClefConfig(tab_width: 4, show_gutter: true, soft_wrap: false, color_column: 80, format_on_save: false, sidebar_width: 22)
 
 task cfg_len(s: TEXT) -> NUMBER:
     imm sl = s[0..]
@@ -50,19 +51,26 @@ pub task config_apply_line(cfg: ClefConfig, raw_line: TEXT) -> ClefConfig:
         return cfg
     if line starts with "tab_width=":
         imm val = cfg_parse_num(trim cfg_slice(line, 10, cfg_len(line)), cfg.tab_width)
-        return ClefConfig(tab_width: val, show_gutter: cfg.show_gutter, soft_wrap: cfg.soft_wrap, color_column: cfg.color_column, format_on_save: cfg.format_on_save)
+        return ClefConfig(tab_width: val, show_gutter: cfg.show_gutter, soft_wrap: cfg.soft_wrap, color_column: cfg.color_column, format_on_save: cfg.format_on_save, sidebar_width: cfg.sidebar_width)
     if line starts with "line_numbers=":
         imm val = cfg_parse_bool(trim cfg_slice(line, 13, cfg_len(line)), cfg.show_gutter)
-        return ClefConfig(tab_width: cfg.tab_width, show_gutter: val, soft_wrap: cfg.soft_wrap, color_column: cfg.color_column, format_on_save: cfg.format_on_save)
+        return ClefConfig(tab_width: cfg.tab_width, show_gutter: val, soft_wrap: cfg.soft_wrap, color_column: cfg.color_column, format_on_save: cfg.format_on_save, sidebar_width: cfg.sidebar_width)
     if line starts with "soft_wrap=":
         imm val = cfg_parse_bool(trim cfg_slice(line, 10, cfg_len(line)), cfg.soft_wrap)
-        return ClefConfig(tab_width: cfg.tab_width, show_gutter: cfg.show_gutter, soft_wrap: val, color_column: cfg.color_column, format_on_save: cfg.format_on_save)
+        return ClefConfig(tab_width: cfg.tab_width, show_gutter: cfg.show_gutter, soft_wrap: val, color_column: cfg.color_column, format_on_save: cfg.format_on_save, sidebar_width: cfg.sidebar_width)
     if line starts with "color_column=":
         imm val = cfg_parse_num(trim cfg_slice(line, 13, cfg_len(line)), cfg.color_column)
-        return ClefConfig(tab_width: cfg.tab_width, show_gutter: cfg.show_gutter, soft_wrap: cfg.soft_wrap, color_column: val, format_on_save: cfg.format_on_save)
+        return ClefConfig(tab_width: cfg.tab_width, show_gutter: cfg.show_gutter, soft_wrap: cfg.soft_wrap, color_column: val, format_on_save: cfg.format_on_save, sidebar_width: cfg.sidebar_width)
     if line starts with "format_on_save=":
         imm val = cfg_parse_bool(trim cfg_slice(line, 15, cfg_len(line)), cfg.format_on_save)
-        return ClefConfig(tab_width: cfg.tab_width, show_gutter: cfg.show_gutter, soft_wrap: cfg.soft_wrap, color_column: cfg.color_column, format_on_save: val)
+        return ClefConfig(tab_width: cfg.tab_width, show_gutter: cfg.show_gutter, soft_wrap: cfg.soft_wrap, color_column: cfg.color_column, format_on_save: val, sidebar_width: cfg.sidebar_width)
+    if line starts with "sidebar_width=":
+        mut val = cfg_parse_num(trim cfg_slice(line, 14, cfg_len(line)), cfg.sidebar_width)
+        if val < 12:
+            val = 12
+        if val > 40:
+            val = 40
+        return ClefConfig(tab_width: cfg.tab_width, show_gutter: cfg.show_gutter, soft_wrap: cfg.soft_wrap, color_column: cfg.color_column, format_on_save: cfg.format_on_save, sidebar_width: val)
     return cfg
 
 # Loads `~/.config/clef/config` if present, otherwise returns defaults.

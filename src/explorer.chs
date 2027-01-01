@@ -59,10 +59,11 @@ task ex_push_if_visible(xs: LIST<TEXT>, raw: TEXT) -> LIST<TEXT>:
     add clean to out
     return out
 
-# Scans project files using shell-free `capture exec ["find", ...]`.
-pub task explorer_scan() -> LIST<TEXT>:
+# Scans files under `root_dir` using shell-free `capture exec ["find", ...]`.
+pub task explorer_scan_dir(root_dir: TEXT) -> LIST<TEXT>:
+    imm dir: TEXT = if root_dir == "" then "." else root_dir
     mut out: LIST<TEXT> = []
-    capture exec ["find", ".", "-maxdepth", "3", "-type", "f"] = raw or:
+    capture exec ["find", dir, "-maxdepth", "3", "-type", "f"] = raw or:
         return out
     imm n = ex_len(raw)
     mut start: NUMBER = 0
@@ -75,6 +76,14 @@ pub task explorer_scan() -> LIST<TEXT>:
     if start < n:
         out = ex_push_if_visible(out, ex_slice(raw, start, n))
     return out
+
+# Scans project files in current directory (`.`).
+pub task explorer_scan() -> LIST<TEXT>:
+    return explorer_scan_dir(".")
+
+# Returns true if terminal width is large enough to display the sidebar cleanly (>= 60 cols).
+pub task explorer_fits_terminal(term_cols: NUMBER) -> FLAG:
+    return term_cols >= 60
 
 pub task explorer_toggle(ex: ExplorerState) -> ExplorerState:
     if ex.open:

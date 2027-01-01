@@ -43,6 +43,7 @@ pub record UiOpts:
     tab_width: NUMBER
     color_column: NUMBER
     format_on_save: FLAG
+    sidebar_width: NUMBER
 
 # Grouped Fase 5 Micro-IDE state.
 pub record IdeState:
@@ -117,6 +118,7 @@ task load_ui_opts() -> UiOpts:
         tab_width: c.tab_width,
         color_column: c.color_column,
         format_on_save: c.format_on_save,
+        sidebar_width: c.sidebar_width,
     )
 
 # Creates default Fase 4 extras for a buffer.
@@ -474,7 +476,9 @@ pub task render_frame(st: EditorState) -> TEXT:
     imm e = st.ext
     imm d = st.ide
     imm ex = d.explorer
-    imm sidebar_w: NUMBER = if ex.open then 23 else 0
+    imm show_sidebar = ex.open and exmod.explorer_fits_terminal(st.cols)
+    imm sb_w = o.sidebar_width
+    imm sidebar_w: NUMBER = if show_sidebar then sb_w + 1 else 0
     imm gw: NUMBER = if o.show_gutter then gutter_width(total) + 1 else 0
     imm digits: NUMBER = if o.show_gutter then gutter_width(total) - 1 else 0
     mut vcols: NUMBER = st.cols - gw - sidebar_w
@@ -499,7 +503,7 @@ pub task render_frame(st: EditorState) -> TEXT:
     mut y: NUMBER = 0
     while y < vrows:
         imm file_row = st.row_offset + y
-        imm ex_txt = exmod.explorer_render_row(ex, y, 22)
+        imm ex_txt: TEXT = if show_sidebar then exmod.explorer_render_row(ex, y, sb_w) else ""
         imm row_txt = format_viewport_row(st, file_row, total, digits, vcols, use_hl, o.show_gutter)
         frame = f"{frame}{ex_txt}{row_txt}"
         y += 1
@@ -1148,19 +1152,19 @@ task submit_palette_cmd(st: EditorState) -> EditorState:
 
 task toggle_gutter_cmd(st: EditorState) -> EditorState:
     imm o = st.opts
-    imm next_opts = UiOpts(show_gutter: not o.show_gutter, wrap_lines: o.wrap_lines, crlf_mode: o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column, format_on_save: o.format_on_save)
+    imm next_opts = UiOpts(show_gutter: not o.show_gutter, wrap_lines: o.wrap_lines, crlf_mode: o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column, format_on_save: o.format_on_save, sidebar_width: o.sidebar_width)
     imm msg: TEXT = if next_opts.show_gutter then "Line numbers ON" else "Line numbers OFF"
     return with_opts_and_close(st, next_opts, msg)
 
 task toggle_wrap_cmd(st: EditorState) -> EditorState:
     imm o = st.opts
-    imm next_opts = UiOpts(show_gutter: o.show_gutter, wrap_lines: not o.wrap_lines, crlf_mode: o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column, format_on_save: o.format_on_save)
+    imm next_opts = UiOpts(show_gutter: o.show_gutter, wrap_lines: not o.wrap_lines, crlf_mode: o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column, format_on_save: o.format_on_save, sidebar_width: o.sidebar_width)
     imm msg: TEXT = if next_opts.wrap_lines then "Wrap ON" else "Wrap OFF"
     return with_opts_and_close(st, next_opts, msg)
 
 task toggle_crlf_cmd(st: EditorState) -> EditorState:
     imm o = st.opts
-    imm next_opts = UiOpts(show_gutter: o.show_gutter, wrap_lines: o.wrap_lines, crlf_mode: not o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column, format_on_save: o.format_on_save)
+    imm next_opts = UiOpts(show_gutter: o.show_gutter, wrap_lines: o.wrap_lines, crlf_mode: not o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column, format_on_save: o.format_on_save, sidebar_width: o.sidebar_width)
     imm msg: TEXT = if next_opts.crlf_mode then "Line ending: CRLF" else "Line ending: LF"
     return with_opts_and_close(st, next_opts, msg)
 
@@ -1683,6 +1687,61 @@ task handle_normal_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
     imm qf = e.qf
     if qf.open:
         return handle_quickfix_key(st, ev)
+    imm d = st.ide
+    imm ex = d.explorer
+    if ex.open and exmod.explorer_fits_terminal(st.cols):
+        return handle_explorer_key(st, ev)
+    return handle_normal_key_inner(st, ev)
+
+# Interactive sidebar navigation (Up/Down select, Enter open, R refresh, Tab/Esc return to editor).
+task handle_explorer_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
+    imm d = st.ide
+    imm ex = d.explorer
+    if ev.kind == term.KeyKind.Esc or ev.kind == term.KeyKind.Tab or ev.kind == term.KeyKind.CtrlE:
+        imm next_ex = exmod.ExplorerState(open: false, selected: ex.selected, entries: ex.entries)
+        imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
+        return with_ide(st, next_ide, "Editor focused")
+    if ev.kind == term.KeyKind.Up:
+        imm next_ex = exmod.explorer_step(ex, -1)
+        imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
+        return with_ide(st, next_ide, st.status_msg)
+    if ev.kind == term.KeyKind.Down:
+        imm next_ex = exmod.explorer_step(ex, 1)
+        imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
+        return with_ide(st, next_ide, st.status_msg)
+    if ev.kind == term.KeyKind.Enter:
+        imm chosen = exmod.explorer_text_at(ex.entries, ex.selected)
+        if chosen == "":
+            return st
+        imm loaded = buffer.buffer_load(chosen)
+        imm next_ex = exmod.ExplorerState(open: false, selected: ex.selected, entries: ex.entries)
+        imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
+        imm e = st.ext
+        return EditorState(
+            buf: loaded,
+            tabbar: tabs.tabs_add(st.tabbar, loaded.path, buffer.buffer_to_text(loaded)),
+            opts: st.opts,
+            ext: default_extras(loaded.path, e.read_only),
+            ide: next_ide,
+            row: 0,
+            col: 0,
+            row_offset: 0,
+            col_offset: 0,
+            rows: st.rows,
+            cols: st.cols,
+            status_msg: f"Opened {chosen}",
+            quit_warned: false,
+            should_quit: false,
+            prompt_mode: PromptMode.None,
+            prompt_input: "",
+            last_query: st.last_query,
+            pal_items: st.pal_items,
+            pal_sel: 0,
+        )
+    if ev.kind == term.KeyKind.Char and ev.ch == "R":
+        imm next_ex = exmod.ExplorerState(open: true, selected: 0, entries: exmod.explorer_scan())
+        imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
+        return with_ide(st, next_ide, "Explorer refreshed")
     return handle_normal_key_inner(st, ev)
 
 task handle_normal_key_inner(st: EditorState, ev: term.KeyEvent) -> EditorState:
@@ -2312,12 +2371,28 @@ pub task open_resumed_session_ro(read_only: FLAG) -> EditorState:
         pal_sel: 0,
     ))
 
-# Loads one or more paths into a TabBar and opens the first buffer.
+# Loads one or more paths (or opens a directory with interactive sidebar explorer focused).
 pub task open_initial_files_ro(paths: LIST<TEXT>, read_only: FLAG) -> EditorState:
     imm sz = term.term_size()
     if paths is empty:
         return state_new_with_tabs_ro(buffer.buffer_empty(), tabs.tabs_single("", ""), sz.rows, sz.cols, read_only)
     imm first_path = tabs.tabs_text_at(paths, 0)
+    if fs_is_dir(first_path):
+        imm empty_buf = buffer.buffer_empty()
+        imm ex = exmod.ExplorerState(open: true, selected: 0, entries: exmod.explorer_scan_dir(first_path))
+        imm base = state_new_with_tabs_ro(empty_buf, tabs.tabs_single("", ""), sz.rows, sz.cols, read_only)
+        imm d = base.ide
+        imm next_ide = IdeState(
+            symbols: d.symbols,
+            jumps: d.jumps,
+            explorer: ex,
+            runner: d.runner,
+            outline_lines: d.outline_lines,
+            comp_items: d.comp_items,
+            comp_sel: 0,
+            comp_open: false,
+        )
+        return with_ide(base, next_ide, f"Folder: {first_path} (Up/Down/Enter/Esc)")
     imm first_buf = buffer.buffer_load(first_path)
     mut tb = tabs.tabs_single(first_buf.path, buffer.buffer_to_text(first_buf))
     imm total = count of paths
