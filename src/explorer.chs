@@ -5,6 +5,7 @@ pub record ExplorerState:
     open: FLAG
     selected: NUMBER
     entries: LIST<TEXT>
+    root_dir: TEXT
 
 task ex_eq(a: NUMBER, b: NUMBER) -> FLAG:
     return (a - b) < 0.0001 and (b - a) < 0.0001
@@ -28,7 +29,7 @@ task ex_slice(s: TEXT, start: NUMBER, end: NUMBER) -> TEXT:
 
 pub task explorer_empty() -> ExplorerState:
     imm es: LIST<TEXT> = []
-    return ExplorerState(open: false, selected: 0, entries: es)
+    return ExplorerState(open: false, selected: 0, entries: es, root_dir: ".")
 
 pub task explorer_text_at(xs: LIST<TEXT>, target: NUMBER) -> TEXT:
     mut idx: NUMBER = 0
@@ -164,10 +165,33 @@ pub task explorer_scan() -> LIST<TEXT>:
 pub task explorer_fits_terminal(term_cols: NUMBER) -> FLAG:
     return term_cols >= 60
 
+# Returns the parent directory of `p` (never empty; falls back to "/").
+pub task explorer_parent_dir(p: TEXT) -> TEXT:
+    imm n = ex_len(p)
+    mut end: NUMBER = n
+    if end > 1 and ex_slice(p, end - 1, end) == "/":
+        end -= 1
+    if end == 0 or ex_slice(p, 0, end) == ".":
+        return ".."
+    if ex_slice(p, 0, end) == "..":
+        return "../.."
+    mut last_slash: NUMBER = -1
+    mut i: NUMBER = 0
+    while i < end:
+        if ex_slice(p, i, i + 1) == "/":
+            last_slash = i
+        i += 1
+    if last_slash < 0:
+        return "."
+    if last_slash == 0:
+        return "/"
+    return ex_slice(p, 0, last_slash)
+
 pub task explorer_toggle(ex: ExplorerState) -> ExplorerState:
     if ex.open:
-        return ExplorerState(open: false, selected: ex.selected, entries: ex.entries)
-    return ExplorerState(open: true, selected: 0, entries: explorer_scan())
+        return ExplorerState(open: false, selected: ex.selected, entries: ex.entries, root_dir: ex.root_dir)
+    imm dir: TEXT = if ex.root_dir == "" then "." else ex.root_dir
+    return ExplorerState(open: true, selected: 0, entries: explorer_scan_dir(dir), root_dir: dir)
 
 pub task explorer_step(ex: ExplorerState, delta: NUMBER) -> ExplorerState:
     imm es = ex.entries
@@ -179,7 +203,7 @@ pub task explorer_step(ex: ExplorerState, delta: NUMBER) -> ExplorerState:
         sel = n - 1
     if sel >= n:
         sel = 0
-    return ExplorerState(open: ex.open, selected: sel, entries: ex.entries)
+    return ExplorerState(open: ex.open, selected: sel, entries: ex.entries, root_dir: ex.root_dir)
 
 task ex_spaces(n: NUMBER) -> TEXT:
     mut out: TEXT = ""

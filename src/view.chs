@@ -105,7 +105,7 @@ task default_ide(buf: buffer.TextBuffer) -> IdeState:
     return IdeState(
         symbols: idx,
         jumps: ixmod.jump_empty(),
-        explorer: exmod.ExplorerState(open: true, selected: 0, entries: exmod.explorer_scan()),
+        explorer: exmod.ExplorerState(open: true, selected: 0, entries: exmod.explorer_scan(), root_dir: "."),
         runner: rnmod.runner_empty(),
         outline_lines: empty_ol,
         comp_items: empty_cp,
@@ -483,28 +483,47 @@ task handle_mouse_click(st: EditorState, packed: NUMBER) -> EditorState:
         target_c = 0
     return move_cursor(st, target_r, target_c)
 
-# Dispatches clicks on the compact rightbar action row (`+New  ^Dir  xHide`).
+# Expands leading `~` or `~/` using `$HOME` so non-shell `exec` calls resolve user paths.
+task expand_home(path: TEXT) -> TEXT:
+    if path != "~" and not (path starts with "~/"):
+        return path
+    env "HOME" or "" = home
+    if home == "":
+        return path
+    if path == "~":
+        return home
+    imm rest = buffer.text_slice(path, 1, buffer.text_len(path))
+    return f"{home}{rest}"
+
+# Dispatches clicks on the compact rightbar action row (` +New  ^Dir  xHide`).
 task click_sidebar_action(st: EditorState, local_x: NUMBER) -> EditorState:
-    if local_x <= 7:
+    if local_x <= 6:
         return handle_new_file(st)
-    if local_x <= 13:
-        return enter_prompt(st, PromptMode.OpenFolder, ".")
+    if local_x <= 12:
+        return enter_prompt(st, PromptMode.OpenFolder, "")
     return toggle_explorer(st)
 
-# Opens a file or drills into a folder when clicked in the right-edge sidebar.
+# Opens a file or drills into a folder (resolving `../` against `ex.root_dir`) when clicked.
 task open_sidebar_file_at(st: EditorState, idx: NUMBER) -> EditorState:
     imm d = st.ide
     imm ex = d.explorer
     imm chosen = exmod.explorer_text_at(ex.entries, idx)
     if chosen == "":
         return st
-    if exmod.explorer_is_dir(chosen):
-        imm next_entries = exmod.explorer_scan_dir(chosen)
-        imm next_ex = exmod.ExplorerState(open: true, selected: 0, entries: next_entries)
+    if chosen == "../":
+        imm parent = exmod.explorer_parent_dir(ex.root_dir)
+        imm next_entries = exmod.explorer_scan_dir(parent)
+        imm next_ex = exmod.ExplorerState(open: true, selected: 0, entries: next_entries, root_dir: parent)
         imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
-        return with_ide(st, next_ide, f"Folder: {chosen}")
+        return with_ide(st, next_ide, f"Folder: {parent}")
+    if exmod.explorer_is_dir(chosen):
+        imm clean_dir = if chosen ends with "/" then buffer.text_slice(chosen, 0, buffer.text_len(chosen) - 1) else chosen
+        imm next_entries = exmod.explorer_scan_dir(clean_dir)
+        imm next_ex = exmod.ExplorerState(open: true, selected: 0, entries: next_entries, root_dir: clean_dir)
+        imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
+        return with_ide(st, next_ide, f"Folder: {clean_dir}")
     imm loaded = buffer.buffer_load(chosen)
-    imm next_ex = exmod.ExplorerState(open: ex.open, selected: idx, entries: ex.entries)
+    imm next_ex = exmod.ExplorerState(open: ex.open, selected: idx, entries: ex.entries, root_dir: ex.root_dir)
     imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
     imm e = st.ext
     return EditorState(
@@ -759,9 +778,10 @@ pub task render_frame(st: EditorState) -> TEXT:
     mut sb_overlay: TEXT = ""
     if show_sidebar:
         imm sb_col = st.cols - sb_w
+        imm sb_title = exmod.explorer_header_title(ex.root_dir)
         mut sy: NUMBER = 0
         while sy < vrows:
-            imm ex_row = exmod.explorer_render_row(ex, sy, sb_w)
+            imm ex_row = exmod.explorer_render_row_titled(ex, sy, sb_w, sb_title)
             imm screen_r: NUMBER = (if show_tabs then 2 else 1) + sy
             sb_overlay = f"{sb_overlay}\x1b[{screen_r};{sb_col}H{ex_row}"
             sy += 1
@@ -1445,22 +1465,23 @@ task submit_palette_cmd(st: EditorState) -> EditorState:
         "Run chant check" -> return handle_run_check(st)
         "Format Document" -> return handle_format_doc(st)
         "Open Config" -> return open_config_cmd(st)
-        "Open Folder..." -> return enter_prompt(st, PromptMode.OpenFolder, ".")
+        "Open Folder..." -> return enter_prompt(st, PromptMode.OpenFolder, "")
         "Toggle Explorer (Ctrl+E)" -> return toggle_explorer(cancel_prompt(st))
         "New File (Ctrl+N)" -> return handle_new_file(st)
         "Help / Keybindings" -> return open_help_cmd(st)
         _ -> return cancel_prompt(st)
 
-# Opens a folder path in the Explorer sidebar (from Alt+P -> Open Folder...).
+# Opens a folder path in the Explorer sidebar (from Alt+P -> Open Folder... or ^Dir).
 task submit_open_folder(st: EditorState) -> EditorState:
-    imm target = trim st.prompt_input
-    if target == "":
+    imm raw_target = trim st.prompt_input
+    if raw_target == "":
         return cancel_prompt(st)
+    imm target = expand_home(raw_target)
     if not exmod.explorer_is_dir(target):
         return with_ide(st, st.ide, f"Not a folder: {target}")
     imm entries = exmod.explorer_scan_dir(target)
     imm d = st.ide
-    imm next_ex = exmod.ExplorerState(open: true, selected: 0, entries: entries)
+    imm next_ex = exmod.ExplorerState(open: true, selected: 0, entries: entries, root_dir: target)
     imm next_ide = IdeState(
         symbols: d.symbols,
         jumps: d.jumps,
@@ -2166,7 +2187,7 @@ task handle_explorer_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
     imm d = st.ide
     imm ex = d.explorer
     if ev.kind == term.KeyKind.Esc or ev.kind == term.KeyKind.Tab or ev.kind == term.KeyKind.CtrlE:
-        imm next_ex = exmod.ExplorerState(open: false, selected: ex.selected, entries: ex.entries)
+        imm next_ex = exmod.ExplorerState(open: false, selected: ex.selected, entries: ex.entries, root_dir: ex.root_dir)
         imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
         return with_ide(st, next_ide, "Editor focused")
     if ev.kind == term.KeyKind.Up:
@@ -2182,7 +2203,7 @@ task handle_explorer_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
         if chosen == "":
             return st
         imm loaded = buffer.buffer_load(chosen)
-        imm next_ex = exmod.ExplorerState(open: false, selected: ex.selected, entries: ex.entries)
+        imm next_ex = exmod.ExplorerState(open: false, selected: ex.selected, entries: ex.entries, root_dir: ex.root_dir)
         imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
         imm e = st.ext
         return EditorState(
@@ -2207,7 +2228,7 @@ task handle_explorer_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
             pal_sel: 0,
         )
     if ev.kind == term.KeyKind.Char and ev.ch == "R":
-        imm next_ex = exmod.ExplorerState(open: true, selected: 0, entries: exmod.explorer_scan())
+        imm next_ex = exmod.ExplorerState(open: true, selected: 0, entries: exmod.explorer_scan_dir(ex.root_dir), root_dir: ex.root_dir)
         imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
         return with_ide(st, next_ide, "Explorer refreshed")
     return handle_normal_key_inner(st, ev)
@@ -3128,7 +3149,7 @@ pub task open_initial_files_ro(paths: LIST<TEXT>, read_only: FLAG) -> EditorStat
     imm first_path = tabs.tabs_text_at(paths, 0)
     if fs_is_dir(first_path):
         imm empty_buf = buffer.buffer_empty()
-        imm ex = exmod.ExplorerState(open: true, selected: 0, entries: exmod.explorer_scan_dir(first_path))
+        imm ex = exmod.ExplorerState(open: true, selected: 0, entries: exmod.explorer_scan_dir(first_path), root_dir: first_path)
         imm base = state_new_with_tabs_ro(empty_buf, tabs.tabs_single("", ""), sz.rows, sz.cols, read_only)
         imm d = base.ide
         imm next_ide = IdeState(

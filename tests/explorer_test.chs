@@ -6,7 +6,7 @@ test "explorer starts closed and steps with wrap-around":
     mut es: LIST<TEXT> = []
     add "src/main.chs" to es
     add "README.md" to es
-    imm s0 = ex.ExplorerState(open: true, selected: 0, entries: es)
+    imm s0 = ex.ExplorerState(open: true, selected: 0, entries: es, root_dir: ".")
     imm s1 = ex.explorer_step(s0, -1)
     assert_eq(s1.selected, 1)
     imm s2 = ex.explorer_step(s1, 1)
