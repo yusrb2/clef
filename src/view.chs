@@ -696,6 +696,14 @@ pub task render_frame(st: EditorState) -> TEXT:
         vcols = 1
 
     imm show_tabs = tabs.tabs_visible(st.tabbar)
+    imm cur_line = buffer.buffer_list_line_at(lines, st.row)
+    imm show_welcome = b.path == "" and total <= 1 and cur_line == "" and vrows >= 8 and st.cols >= 44 and not show_sidebar and not show_tabs
+    if show_welcome:
+        imm welcome = render_welcome_banner(st, total, cur_line, vrows, sidebar_w)
+        imm overlay = render_active_palette(st)
+        imm bar = render_status_bar(st, cur_line)
+        return f"\x1b[?2026h\x1b[?25l\x1b[2J\x1b[H{welcome}{overlay}\x1b[{st.rows};1H{bar}\x1b[K\x1b[?2026l"
+
     imm tab_hdr: TEXT = if show_tabs then render_synced_tabline(st, b) else ""
     imm top_offset: NUMBER = if show_tabs then 2 else 1
     imm use_hl = syntax.is_chs_file(b.path)
@@ -708,16 +716,14 @@ pub task render_frame(st: EditorState) -> TEXT:
         frame = f"{frame}{ex_txt}{row_txt}"
         y += 1
 
-    imm cur_line = buffer.buffer_list_line_at(lines, st.row)
     imm qf_txt = qfmod.render_quickfix_panel(e.qf, st.cols)
     imm rn_txt = rnmod.render_runner_drawer(d.runner, st.cols)
     imm bar = render_status_bar(st, cur_line)
     imm div = render_split_divider(st, top_offset, vrows)
-    imm welcome = render_welcome_banner(st, total, cur_line, vrows, sidebar_w)
     imm overlay = render_active_palette(st)
     imm cur_r: NUMBER = (st.row - st.row_offset) + top_offset
     imm cur_c: NUMBER = sidebar_w + gw + (st.col - st.col_offset) + 1
-    frame = f"{frame}{qf_txt}{rn_txt}{bar}\x1b[K{div}{welcome}{overlay}\x1b[{cur_r};{cur_c}H\x1b[?25h\x1b[?2026l"
+    frame = f"{frame}{qf_txt}{rn_txt}{bar}\x1b[K{div}{overlay}\x1b[{cur_r};{cur_c}H\x1b[?25h\x1b[?2026l"
     return frame
 
 # Syncs active tab metadata and renders the tabline (only called when >1 tab is open).
