@@ -1,6 +1,8 @@
 CC ?= cc
 CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wno-unused-function
 CHANT ?= /home/yusrTix/Projects/chant-lang/target/debug/chant
+PREFIX ?= /usr/local
+BINDIR ?= $(PREFIX)/bin
 
 BUILD_DIR := build
 TARGET := clef
@@ -26,7 +28,7 @@ ST_TEST := tests/stress_test.chs
 EMIT_C := $(BUILD_DIR)/clef.c
 SHIM_C := src/term_posix.c
 
-.PHONY: all check test test-pty fmt-check build clean
+.PHONY: all check test test-pty fmt-check build install clean
 
 all: build
 
@@ -65,6 +67,10 @@ build:
 	$(CHANT) build $(BUILD_DIR)/clef_bundle.chs --emit-c=$(EMIT_C) || test -f $(EMIT_C)
 	python3 scripts/patch_c.py $(EMIT_C)
 	$(CC) $(CFLAGS) $(EMIT_C) $(SHIM_C) -o $(TARGET)
+
+install: build
+	install -d "$(DESTDIR)$(BINDIR)"
+	install -m 755 $(TARGET) "$(DESTDIR)$(BINDIR)/$(TARGET)"
 
 clean:
 	rm -rf $(BUILD_DIR) $(TARGET)

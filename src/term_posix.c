@@ -9,9 +9,13 @@
 #define CLEF_FRAME_CAP (256u * 1024u)
 static char g_frame_buf[CLEF_FRAME_CAP];
 static size_t g_frame_len = 0;
+static char g_prev_frame[CLEF_FRAME_CAP];
+static size_t g_prev_frame_len = 0;
 static DWORD g_orig_out_mode = 0;
 static DWORD g_orig_in_mode = 0;
 static int g_win_raw_active = 0;
+static int64_t g_win_last_rows = 0;
+static int64_t g_win_last_cols = 0;
 
 void clef_frame_reset(void) { g_frame_len = 0; }
 
@@ -25,11 +29,21 @@ int64_t clef_frame_append_cstr(void *ptr) {
 }
 
 int64_t clef_frame_flush(void) {
+    if (g_frame_len == g_prev_frame_len && g_frame_len > 0 &&
+        memcmp(g_frame_buf, g_prev_frame, g_frame_len) == 0) {
+        g_frame_len = 0;
+        return 0;
+    }
     HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
     DWORD written = 0;
     if (!WriteFile(h, g_frame_buf, (DWORD)g_frame_len, &written, NULL)) {
         g_frame_len = 0;
+        g_prev_frame_len = 0;
         return -1;
+    }
+    if (g_frame_len <= CLEF_FRAME_CAP) {
+        memcpy(g_prev_frame, g_frame_buf, g_frame_len);
+        g_prev_frame_len = g_frame_len;
     }
     g_frame_len = 0;
     return (int64_t)written;
@@ -37,9 +51,14 @@ int64_t clef_frame_flush(void) {
 
 void clef_term_restore(void) {
     if (!g_win_raw_active) return;
-    SetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), g_orig_out_mode);
+    HANDLE hout = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD written = 0;
+    const char *seq = "\x1b[?25h\x1b[?1006l\x1b[?1000l\x1b[?1049l\x1b[0m";
+    WriteFile(hout, seq, (DWORD)strlen(seq), &written, NULL);
+    SetConsoleMode(hout, g_orig_out_mode);
     SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), g_orig_in_mode);
     g_win_raw_active = 0;
+    g_prev_frame_len = 0;
 }
 
 int64_t clef_term_enter_raw(void) {
@@ -47,8 +66,22 @@ int64_t clef_term_enter_raw(void) {
     HANDLE hin = GetStdHandle(STD_INPUT_HANDLE);
     if (!GetConsoleMode(hout, &g_orig_out_mode) || !GetConsoleMode(hin, &g_orig_in_mode)) return -1;
     SetConsoleMode(hout, g_orig_out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
-    SetConsoleMode(hin, (g_orig_in_mode & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT)) | ENABLE_VIRTUAL_TERMINAL_INPUT);
+    SetConsoleMode(
+        hin,
+        (g_orig_in_mode & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT)) |
+            ENABLE_VIRTUAL_TERMINAL_INPUT);
+    SetConsoleOutputCP(CP_UTF8);
     g_win_raw_active = 1;
+    g_prev_frame_len = 0;
+    atexit(clef_term_restore);
+    const char *seq = "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?25l";
+    DWORD written = 0;
+    WriteFile(hout, seq, (DWORD)strlen(seq), &written, NULL);
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (GetConsoleScreenBufferInfo(hout, &info)) {
+        g_win_last_rows = (int64_t)(info.srWindow.Bottom - info.srWindow.Top + 1);
+        g_win_last_cols = (int64_t)(info.srWindow.Right - info.srWindow.Left + 1);
+    }
     return 0;
 }
 
@@ -64,7 +97,17 @@ int64_t clef_term_cols(void) {
     return (int64_t)(info.srWindow.Right - info.srWindow.Left + 1);
 }
 
-int64_t clef_term_poll_resize(void) { return 0; }
+int64_t clef_term_poll_resize(void) {
+    int64_t r = clef_term_rows();
+    int64_t c = clef_term_cols();
+    if (r != g_win_last_rows || c != g_win_last_cols) {
+        g_win_last_rows = r;
+        g_win_last_cols = c;
+        g_prev_frame_len = 0;
+        return 1;
+    }
+    return 0;
+}
 
 int64_t clef_term_read_byte(void) {
     if (!_kbhit()) { Sleep(10); return -1; }
@@ -81,8 +124,11 @@ void clef_async_close(void) {}
 int64_t clef_async_start_check(void *path_ptr) { (void)path_ptr; return -1; }
 int64_t clef_async_poll(void) { return -1; }
 
-#else /* POSIX (Artix Linux / macOS / BSD) */
+#else /* POSIX (Linux / macOS / BSD) */
 
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
