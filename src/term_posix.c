@@ -285,6 +285,11 @@ int64_t clef_async_poll(void) {
 static struct termios g_orig_termios;
 static int g_raw_active = 0;
 static volatile sig_atomic_t g_resized = 0;
+static int64_t g_last_rows = 0;
+static int64_t g_last_cols = 0;
+
+int64_t clef_term_rows(void);
+int64_t clef_term_cols(void);
 
 static void clef_handle_sigwinch(int sig) {
     (void)sig;
@@ -330,6 +335,8 @@ int64_t clef_term_enter_raw(void) {
 
     g_raw_active = 1;
     g_prev_frame_len = 0;
+    g_last_rows = clef_term_rows();
+    g_last_cols = clef_term_cols();
     atexit(clef_term_restore);
 
     struct sigaction sa;
@@ -364,8 +371,21 @@ int64_t clef_term_cols(void) {
 }
 
 int64_t clef_term_poll_resize(void) {
-    if (g_resized) {
+    struct winsize ws;
+    int64_t cur_r = g_last_rows;
+    int64_t cur_c = g_last_cols;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) != -1 && ws.ws_row > 0 && ws.ws_col > 0) {
+        cur_r = (int64_t)ws.ws_row;
+        cur_c = (int64_t)ws.ws_col;
+    }
+    if (g_resized || cur_r != g_last_rows || cur_c != g_last_cols) {
         g_resized = 0;
+        g_last_rows = cur_r;
+        g_last_cols = cur_c;
+        g_prev_frame_len = 0;
+        const char *clr = "\x1b[2J";
+        ssize_t ignored = write(STDOUT_FILENO, clr, 4);
+        (void)ignored;
         return 1;
     }
     return 0;

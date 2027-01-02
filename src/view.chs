@@ -2114,6 +2114,8 @@ task switch_tab(st: EditorState, delta: NUMBER) -> EditorState:
 
 # Main keyboard event dispatcher.
 pub task handle_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
+    if ev.kind == term.KeyKind.Resize:
+        return apply_resize(st)
     match st.prompt_mode:
         PromptMode.None -> return handle_normal_key(st, ev)
         PromptMode.Help -> return handle_help_key(st, ev)
