@@ -606,7 +606,7 @@ task format_viewport_row(
     has_qf: FLAG,
 ) -> TEXT:
     if file_row < total:
-        imm line = buffer.buffer_list_line_at(lines, file_row)
+        imm line = buffer.buffer_list_line_at(lines, file_row - st.row_offset)
         imm o = st.opts
         imm e = st.ext
         imm line_len = buffer.text_len(line)
@@ -779,8 +779,8 @@ pub task render_frame(st: EditorState) -> TEXT:
         return f"\x1b[?2026h\x1b[?25l\x1b[2J\x1b[H{welcome}{overlay}\x1b[{st.rows};1H{bar}\x1b[K{pcur}\x1b[?2026l"
 
     imm b = st.buf
-    imm lines = buffer.buffer_all_lines(b)
-    imm total = count of lines
+    imm total = buffer.buffer_line_count(b)
+    imm lines = buffer.buffer_lines_range(b, st.row_offset, vrows)
     imm o = st.opts
     imm e = st.ext
     imm d = st.ide
@@ -796,7 +796,8 @@ pub task render_frame(st: EditorState) -> TEXT:
         vcols = 1
 
     imm show_tabs = tabs.tabs_visible(st.tabbar)
-    imm cur_line = buffer.buffer_list_line_at(lines, st.row)
+    imm cur_in_view = st.row >= st.row_offset and st.row < st.row_offset + vrows
+    imm cur_line: TEXT = if cur_in_view then buffer.buffer_list_line_at(lines, st.row - st.row_offset) else buffer.buffer_line_at(b, st.row)
     mut sb_overlay: TEXT = ""
     if show_sidebar:
         imm sb_col = st.cols - sb_w
