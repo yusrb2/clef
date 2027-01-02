@@ -68,11 +68,24 @@ task ex_is_visible(raw: TEXT) -> FLAG:
         return false
     return true
 
-# Scans files under `root_dir` in O(N), pruning hidden/heavy dirs and capping at 300 entries.
+# Strips leading "./" or directory prefix so only the entry name is shown cleanly.
+task ex_basename(p: TEXT) -> TEXT:
+    imm n = ex_len(p)
+    mut last_slash: NUMBER = -1
+    mut i: NUMBER = 0
+    while i < n:
+        if ex_slice(p, i, i + 1) == "/":
+            last_slash = i
+        i += 1
+    if last_slash >= 0 and last_slash + 1 < n:
+        return ex_slice(p, last_slash + 1, n)
+    return p
+
+# Scans only the opened folder (`-maxdepth 1`), pruning hidden/heavy dirs and capping at 300 entries.
 pub task explorer_scan_dir(root_dir: TEXT) -> LIST<TEXT>:
     imm dir: TEXT = if root_dir == "" then "." else root_dir
     mut out: LIST<TEXT> = []
-    capture exec ["find", dir, "-maxdepth", "3", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", "-o", "-name", "target", "-o", "-name", "build", ")", "-prune", "-o", "-type", "f", "-print"] = raw or:
+    capture exec ["find", dir, "-maxdepth", "1", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", "-o", "-name", "target", "-o", "-name", "build", ")", "-prune", "-o", "-print"] = raw or:
         return out
     imm n = ex_len(raw)
     imm sl = raw[0..]
@@ -87,6 +100,12 @@ pub task explorer_scan_dir(root_dir: TEXT) -> LIST<TEXT>:
             added += 1
         start = nl + 1
     return out
+
+# Formats the sidebar header from an opened folder path (defaults to "EXPLORER").
+pub task explorer_header_title(folder_path: TEXT) -> TEXT:
+    if folder_path == "" or folder_path == ".":
+        return "EXPLORER"
+    return ex_basename(folder_path)
 
 # Scans project files in current directory (`.`).
 pub task explorer_scan() -> LIST<TEXT>:
@@ -122,11 +141,12 @@ task ex_spaces(n: NUMBER) -> TEXT:
     return out
 
 # Renders a single row of the collapsible right sidebar (divider on left edge, width `w`).
-pub task explorer_render_row(ex: ExplorerState, row_idx: NUMBER, w: NUMBER) -> TEXT:
+pub task explorer_render_row_titled(ex: ExplorerState, row_idx: NUMBER, w: NUMBER, title: TEXT) -> TEXT:
     if not ex.open:
         return ""
     if ex_eq(row_idx, 0):
-        imm hdr = ex_slice(" EXPLORER", 0, w)
+        imm hdr_raw: TEXT = if title == "" then " EXPLORER" else f" {title}"
+        imm hdr = ex_slice(hdr_raw, 0, w)
         imm sp = ex_spaces(w - ex_len(hdr))
         return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;236;1;38;5;73m{hdr}{sp}\x1b[0m"
     imm item_idx = row_idx - 1
@@ -135,7 +155,7 @@ pub task explorer_render_row(ex: ExplorerState, row_idx: NUMBER, w: NUMBER) -> T
     if item_idx >= total:
         imm sp = ex_spaces(w)
         return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234m{sp}\x1b[0m"
-    imm raw_name = explorer_text_at(es, item_idx)
+    imm raw_name = ex_basename(explorer_text_at(es, item_idx))
     mut label: TEXT = f" {raw_name}"
     if ex_len(label) > w:
         label = ex_slice(label, 0, w)
@@ -143,3 +163,7 @@ pub task explorer_render_row(ex: ExplorerState, row_idx: NUMBER, w: NUMBER) -> T
     if ex_eq(item_idx, ex.selected):
         return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;24;1;38;5;255m{label}{sp}\x1b[0m"
     return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234;38;5;250m{label}{sp}\x1b[0m"
+
+# Renders a single row with the default "EXPLORER" header title.
+pub task explorer_render_row(ex: ExplorerState, row_idx: NUMBER, w: NUMBER) -> TEXT:
+    return explorer_render_row_titled(ex, row_idx, w, "EXPLORER")

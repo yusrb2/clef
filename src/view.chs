@@ -611,7 +611,7 @@ task format_diag_marker(mark: TEXT) -> TEXT:
 # Renders the Help overlay cheatsheet when `prompt_mode == Help`.
 task render_help_overlay(cols: NUMBER, sel: NUMBER) -> TEXT:
     mut lines: LIST<TEXT> = []
-    add "Ctrl+E   Toggle Explorer   Alt+P    Command Palette" to lines
+    add "Ctrl+E   Toggle Explorer   Alt+-/=  Resize Sidebar" to lines
     add "Ctrl+P   Quick Open File   Alt+P    Open Folder..." to lines
     add "Ctrl+N   New File Tab      Ctrl+S   Save   Ctrl+Q Quit" to lines
     add "Ctrl+Z/Y Undo / Redo       Ctrl+A   Select All" to lines
@@ -2174,6 +2174,8 @@ task handle_normal_key_inner(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.JumpBack -> return handle_jump_back(st)
         term.KeyKind.CtrlO -> return open_outline(st)
         term.KeyKind.CtrlE -> return toggle_explorer(st)
+        term.KeyKind.SidebarShrink -> return adjust_sidebar_width(st, -2)
+        term.KeyKind.SidebarWiden -> return adjust_sidebar_width(st, 2)
         term.KeyKind.CtrlSpace -> return open_autocomplete(st)
         term.KeyKind.RunF5 -> return handle_run_f5(st)
         term.KeyKind.RunF6 -> return handle_run_f6(st)
@@ -2664,6 +2666,23 @@ task open_autocomplete(st: EditorState) -> EditorState:
     return with_ide(st, next_ide, "Autocomplete (Enter/Esc)")
 
 # Ctrl+E : Toggle minimalist collapsible project explorer sidebar.
+# Alt+- / Alt+= : Shrinks or widens the right-edge Explorer sidebar (clamped 14..48 cols).
+task adjust_sidebar_width(st: EditorState, delta: NUMBER) -> EditorState:
+    imm o = st.opts
+    imm next_w = buffer.clamp_num(o.sidebar_width + delta, 14, 48)
+    imm next_opts = UiOpts(
+        show_gutter: o.show_gutter,
+        wrap_lines: o.wrap_lines,
+        crlf_mode: o.crlf_mode,
+        tab_width: o.tab_width,
+        color_column: o.color_column,
+        format_on_save: o.format_on_save,
+        sidebar_width: next_w,
+        auto_pair: o.auto_pair,
+        auto_indent: o.auto_indent,
+    )
+    return with_opts_and_close(st, next_opts, f"Sidebar: {next_w} cols")
+
 task toggle_explorer(st: EditorState) -> EditorState:
     imm d = st.ide
     imm next_ex = exmod.explorer_toggle(d.explorer)

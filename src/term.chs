@@ -65,6 +65,8 @@ pub enum KeyKind:
     JumpBack
     CtrlO
     CtrlE
+    SidebarShrink
+    SidebarWiden
     CtrlSpace
     RunF5
     RunF6
@@ -199,7 +201,9 @@ task parse_escape_seq() -> KeyEvent:
         91 -> return parse_csi_seq()
         79 -> return parse_ss3_seq()
         44 -> return KeyEvent(kind: KeyKind.JumpBack, code: 44, ch: "")
+        45 -> return KeyEvent(kind: KeyKind.SidebarShrink, code: 45, ch: "")
         46 -> return KeyEvent(kind: KeyKind.GotoDef, code: 46, ch: "")
+        61 -> return KeyEvent(kind: KeyKind.SidebarWiden, code: 61, ch: "")
         63 -> return KeyEvent(kind: KeyKind.Help, code: 63, ch: "")
         70 -> return KeyEvent(kind: KeyKind.ProjectGrep, code: 70, ch: "")
         96 -> return KeyEvent(kind: KeyKind.ToggleDrawer, code: 96, ch: "")
