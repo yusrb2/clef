@@ -1620,7 +1620,7 @@ task open_config_cmd(st: EditorState) -> EditorState:
     if cfg_path does not exist:
         capture exec ["mkdir", "-p", dir] = _ignored or:
             return with_ide(st, st.ide, "Cannot create ~/.config/clef")
-        imm tmpl: TEXT = "# clef configuration\ntab_width=4\nline_numbers=true\nsoft_wrap=false\ncolor_column=80\nformat_on_save=false\nsidebar_width=22\nauto_pair=true\nauto_indent=true\n"
+        imm tmpl: TEXT = "# clef configuration\ntab_width=4\nline_numbers=true\nsoft_wrap=false\ncolor_column=0\nformat_on_save=false\nsidebar_width=28\nauto_pair=true\nauto_indent=true\n"
         write tmpl to cfg_path or:
             return with_ide(st, st.ide, "Cannot write config template")
     return open_path_in_new_tab(st, cfg_path)

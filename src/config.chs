@@ -14,7 +14,7 @@ pub record ClefConfig:
 
 # Default configuration values.
 pub task config_default() -> ClefConfig:
-    return ClefConfig(tab_width: 4, show_gutter: true, soft_wrap: false, color_column: 80, format_on_save: false, sidebar_width: 22, auto_pair: true, auto_indent: true)
+    return ClefConfig(tab_width: 4, show_gutter: true, soft_wrap: false, color_column: 0, format_on_save: false, sidebar_width: 28, auto_pair: true, auto_indent: true)
 
 task cfg_len(s: TEXT) -> NUMBER:
     imm sl = s[0..]

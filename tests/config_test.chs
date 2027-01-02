@@ -7,7 +7,7 @@ test "config_default sets expected defaults":
     assert_eq(c.tab_width, 4)
     assert c.show_gutter == true
     assert c.soft_wrap == false
-    assert_eq(c.color_column, 80)
+    assert_eq(c.color_column, 0)
     assert c.auto_pair == true
     assert c.auto_indent == true
 
