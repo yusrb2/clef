@@ -794,7 +794,7 @@ pub task render_frame(st: EditorState) -> TEXT:
 
     imm tab_hdr: TEXT = if show_tabs then render_synced_tabline(st, b) else ""
     imm top_offset: NUMBER = if show_tabs then 2 else 1
-    imm use_hl = syntax.is_chs_file(b.path)
+    imm use_hl = syntax.has_highlighting(b.path)
     mut frame: TEXT = f"\x1b[?2026h\x1b[?25l\x1b[H{tab_hdr}"
     mut y: NUMBER = 0
     while y < vrows:

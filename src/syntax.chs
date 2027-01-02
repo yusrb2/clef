@@ -14,6 +14,16 @@ pub enum TokenKind:
 pub task is_chs_file(path: TEXT) -> FLAG:
     return path ends with ".chs"
 
+# Returns true if `path` uses lightweight syntax highlighting.
+pub task has_highlighting(path: TEXT) -> FLAG:
+    if path ends with ".chs" or path ends with ".c" or path ends with ".h":
+        return true
+    if path ends with ".py" or path ends with ".rs" or path ends with ".sh":
+        return true
+    if path ends with ".js" or path ends with ".ts" or path ends with ".json":
+        return true
+    return path ends with ".md"
+
 # Returns the byte length of a TEXT string.
 task syn_len(s: TEXT) -> NUMBER:
     imm sl = s[0..]
@@ -92,6 +102,26 @@ pub task is_keyword(word: TEXT) -> FLAG:
         "from" -> return true
         "count" -> return true
         "of" -> return true
+        "fn" -> return true
+        "func" -> return true
+        "function" -> return true
+        "def" -> return true
+        "let" -> return true
+        "var" -> return true
+        "static" -> return true
+        "struct" -> return true
+        "class" -> return true
+        "switch" -> return true
+        "case" -> return true
+        "try" -> return true
+        "catch" -> return true
+        "async" -> return true
+        "await" -> return true
+        "export" -> return true
+        "sizeof" -> return true
+        "null" -> return true
+        "None" -> return true
+        "self" -> return true
         _ -> return false
 
 # Returns true if `word` is a built-in Chant type name.
@@ -109,6 +139,13 @@ pub task is_type_name(word: TEXT) -> FLAG:
         "Self" -> return true
         "Result" -> return true
         "Option" -> return true
+        "int" -> return true
+        "char" -> return true
+        "void" -> return true
+        "bool" -> return true
+        "float" -> return true
+        "double" -> return true
+        "str" -> return true
         _ -> return false
 
 # Returns the ANSI color escape prefix for a TokenKind.
@@ -198,7 +235,9 @@ pub task highlight_line_window(line: TEXT, col_start: NUMBER, col_end: NUMBER) -
     while i < n and i < col_end:
         imm b = byte_at(sl, i)
         imm nb: NUMBER = if i + 1 < n then byte_at(sl, i + 1) else 0
-        if b > 34.5 and b < 35.5:
+        imm is_hash = b > 34.5 and b < 35.5
+        imm is_slash_cmt = b > 46.5 and b < 47.5 and nb > 46.5 and nb < 47.5
+        if is_hash or is_slash_cmt:
             imm seg = emit_clipped(line, i, n, TokenKind.Comment, col_start, col_end)
             out = f"{out}{seg}"
             return out
