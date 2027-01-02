@@ -149,18 +149,29 @@ task pal_spaces(n: NUMBER) -> TEXT:
         rem -= 1
     return out
 
-# Clamps a palette row to `max_cols` and pads with spaces.
-task format_palette_row(raw: TEXT, max_cols: NUMBER, inverted: FLAG) -> TEXT:
-    mut body: TEXT = raw
-    if pal_len(body) > max_cols:
-        body = pal_slice(body, 0, max_cols)
-    imm pad = max_cols - pal_len(body)
-    imm sp = pal_spaces(pad)
-    if inverted:
-        return f"\x1b[7m{body}{sp}\x1b[0m\x1b[K\r\n"
-    return f"\x1b[48;5;236m{body}{sp}\x1b[0m\x1b[K\r\n"
+# Repeats `ch` exactly `n` times.
+task pal_repeat(ch: TEXT, n: NUMBER) -> TEXT:
+    mut out: TEXT = ""
+    mut rem: NUMBER = n
+    while rem > 0:
+        out = f"{out}{ch}"
+        rem -= 1
+    return out
 
-# Renders a compact floating palette overlay at the top of the screen (max 6 visible items).
+# Renders one framed interior row inside the floating modal card.
+task format_modal_row(raw: TEXT, inner_w: NUMBER, col0: NUMBER, row_num: NUMBER, is_sel: FLAG, is_dim: FLAG) -> TEXT:
+    mut body: TEXT = raw
+    if pal_len(body) > inner_w:
+        body = pal_slice(body, 0, inner_w)
+    imm pad = inner_w - pal_len(body)
+    imm sp = pal_spaces(pad)
+    if is_sel:
+        return f"\x1b[{row_num};{col0}H\x1b[38;5;73m│\x1b[0m\x1b[48;5;24;1;38;5;255m{body}{sp}\x1b[0m\x1b[38;5;73m│\x1b[0m"
+    if is_dim:
+        return f"\x1b[{row_num};{col0}H\x1b[38;5;73m│\x1b[0m\x1b[48;5;235;38;5;244m{body}{sp}\x1b[0m\x1b[38;5;73m│\x1b[0m"
+    return f"\x1b[{row_num};{col0}H\x1b[38;5;73m│\x1b[0m\x1b[48;5;235;38;5;252m{body}{sp}\x1b[0m\x1b[38;5;73m│\x1b[0m"
+
+# Renders a sleek centered floating modal card (used by Palette, Quick Open, Outline, Complete, Help).
 pub task render_palette_overlay(
     mode: PaletteMode,
     query: TEXT,
@@ -168,21 +179,40 @@ pub task render_palette_overlay(
     selected: NUMBER,
     max_cols: NUMBER,
 ) -> TEXT:
-    imm label: TEXT = if mode == PaletteMode.Commands then "> " else "File: "
-    mut out: TEXT = format_palette_row(f" {label}{query}", max_cols, true)
+    mut box_w: NUMBER = 64
+    if max_cols - 4 < box_w:
+        box_w = max_cols - 4
+    if box_w < 24:
+        box_w = 24
+    imm inner_w: NUMBER = box_w - 2
+    mut col0: NUMBER = ((max_cols - box_w) / 2) + 1
+    if col0 < 1:
+        col0 = 1
+    imm rule = pal_repeat("─", inner_w)
+    imm label: TEXT = if mode == PaletteMode.Commands then " > " else " File: "
+    imm hdr_txt: TEXT = f"{label}{query}"
+    mut out: TEXT = f"\x1b[2;{col0}H\x1b[38;5;73m╭{rule}╮\x1b[0m"
+    out = f"{out}\x1b[3;{col0}H\x1b[38;5;73m│\x1b[0m\x1b[48;5;236;1;38;5;255m{pal_slice(hdr_txt, 0, inner_w)}{pal_spaces(inner_w - pal_len(pal_slice(hdr_txt, 0, inner_w)))}\x1b[0m\x1b[38;5;73m│\x1b[0m"
+    out = f"{out}\x1b[4;{col0}H\x1b[38;5;73m├\x1b[38;5;238m{rule}\x1b[38;5;73m┤\x1b[0m"
     imm total = count of matches
     mut shown: NUMBER = total
-    if shown > 6:
-        shown = 6
+    if shown > 10:
+        shown = 10
     if shown <= 0:
-        imm empty_row = format_palette_row("  (no matches)", max_cols, false)
-        return f"{out}{empty_row}"
+        imm empty_row = format_modal_row("   (no matches)", inner_w, col0, 5, false, true)
+        imm ftr = format_modal_row("   Esc Close", inner_w, col0, 6, false, true)
+        return f"{out}{empty_row}{ftr}\x1b[7;{col0}H\x1b[38;5;73m╰{rule}╯\x1b[0m"
     mut i: NUMBER = 0
     while i < shown:
         imm item = palette_item_at(matches, i)
         imm is_sel = pal_eq(i, selected)
-        imm prefix: TEXT = if is_sel then " > " else "   "
-        imm row = format_palette_row(f"{prefix}{item}", max_cols, is_sel)
+        imm prefix: TEXT = if is_sel then " ▸ " else "   "
+        imm row = format_modal_row(f"{prefix}{item}", inner_w, col0, 5 + i, is_sel, false)
         out = f"{out}{row}"
         i += 1
-    return out
+    imm div_r = 5 + shown
+    imm ftr_r = 6 + shown
+    imm bot_r = 7 + shown
+    out = f"{out}\x1b[{div_r};{col0}H\x1b[38;5;73m├\x1b[38;5;238m{rule}\x1b[38;5;73m┤\x1b[0m"
+    imm ftr = format_modal_row("  ↑↓ Navigate   Enter Select   Esc Close", inner_w, col0, ftr_r, false, true)
+    return f"{out}{ftr}\x1b[{bot_r};{col0}H\x1b[38;5;73m╰{rule}╯\x1b[0m"

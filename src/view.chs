@@ -612,18 +612,17 @@ task format_diag_marker(mark: TEXT) -> TEXT:
 # Renders the Help overlay cheatsheet when `prompt_mode == Help`.
 task render_help_overlay(cols: NUMBER) -> TEXT:
     mut lines: LIST<TEXT> = []
-    add "Ctrl+S Save    Ctrl+Q Quit     Ctrl+Z/Y Undo/Redo" to lines
-    add "Ctrl+F Find    Ctrl+H Replace  Ctrl+G Go to line" to lines
-    add "Ctrl+P Files   Alt+P Commands  Ctrl+E Explorer" to lines
-    add "Ctrl+O Outline Ctrl+/ Comment  Ctrl+D Next word" to lines
-    add "Ctrl+C/X/V Copy/Cut/Paste      Shift+Arrows Select" to lines
-    add "Ctrl+A All  Ctrl+L Sel line    Ctrl+K Del line" to lines
-    add "Ctrl+N New  Alt+Up/Dn Move ln  Ctrl+Del/Alt+BS Word" to lines
-    add "F12 / Alt+. Def  Shift+F12 Refs  Alt+, Back" to lines
-    add "F2 Rename      Alt+K Info      F8/S-F8 Next/Prev Err" to lines
-    add "Ctrl+B Check   F5 Build/Run    F6 Test   Ctrl+` Log" to lines
-    imm body = pal.render_palette_overlay(pal.PaletteMode.Commands, "clef v1.0.0 Keybindings", lines, 0, cols)
-    return f"\x1b[1;1H{body}"
+    add "Ctrl+E   Toggle Explorer   Alt+P    Command Palette" to lines
+    add "Ctrl+P   Quick Open File   Alt+P    Open Folder..." to lines
+    add "Ctrl+N   New File Tab      Ctrl+S   Save   Ctrl+Q Quit" to lines
+    add "Ctrl+Z/Y Undo / Redo       Ctrl+A   Select All" to lines
+    add "Ctrl+L   Select Line       Ctrl+K   Delete Line" to lines
+    add "Alt+↑/↓  Move Line         Ctrl+/   Toggle Comment" to lines
+    add "Ctrl+C/X/V Copy/Cut/Paste  Ctrl+Del Delete Next Word" to lines
+    add "Ctrl+F   Find  Ctrl+H Replace  Ctrl+G Go to line" to lines
+    add "F12/Alt+. Def   S-F12 Refs   F2 Rename   Alt+K Info" to lines
+    add "Ctrl+B   Check  F8/S-F8 Err  F5 Run  F6 Test  Ctrl+` Log" to lines
+    return pal.render_palette_overlay(pal.PaletteMode.Commands, "clef v1.0.0 — Keybindings & Commands", lines, 0, cols)
 
 # Renders a centered, editorial welcome screen on an empty untitled buffer.
 task render_welcome_banner(st: EditorState, total: NUMBER, first_line: TEXT, vrows: NUMBER, sidebar_w: NUMBER) -> TEXT:
@@ -667,16 +666,13 @@ task render_active_palette(st: EditorState) -> TEXT:
         return render_help_overlay(st.cols)
     if st.prompt_mode == PromptMode.PaletteFiles:
         imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
-        imm body = pal.render_palette_overlay(pal.PaletteMode.Files, st.prompt_input, filtered, st.pal_sel, st.cols)
-        return f"\x1b[1;1H{body}"
+        return pal.render_palette_overlay(pal.PaletteMode.Files, st.prompt_input, filtered, st.pal_sel, st.cols)
     if st.prompt_mode == PromptMode.PaletteCmds or st.prompt_mode == PromptMode.Outline:
         imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
-        imm body = pal.render_palette_overlay(pal.PaletteMode.Commands, st.prompt_input, filtered, st.pal_sel, st.cols)
-        return f"\x1b[1;1H{body}"
+        return pal.render_palette_overlay(pal.PaletteMode.Commands, st.prompt_input, filtered, st.pal_sel, st.cols)
     imm d = st.ide
     if d.comp_open:
-        imm body = pal.render_palette_overlay(pal.PaletteMode.Commands, "complete", d.comp_items, d.comp_sel, st.cols)
-        return f"\x1b[1;1H{body}"
+        return pal.render_palette_overlay(pal.PaletteMode.Commands, "complete", d.comp_items, d.comp_sel, st.cols)
     return ""
 
 # Renders the entire screen in ONE pass over `buffer_all_lines` with synchronized output.

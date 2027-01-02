@@ -126,20 +126,20 @@ pub task explorer_render_row(ex: ExplorerState, row_idx: NUMBER, w: NUMBER) -> T
     if not ex.open:
         return ""
     if ex_eq(row_idx, 0):
-        imm hdr = ex_slice(" FILES", 0, w)
+        imm hdr = ex_slice(" EXPLORER", 0, w)
         imm sp = ex_spaces(w - ex_len(hdr))
-        return f"\x1b[7m{hdr}{sp}\x1b[0m\x1b[90m|\x1b[0m"
+        return f"\x1b[48;5;236;1;38;5;73m{hdr}{sp}\x1b[0m\x1b[38;5;238m│\x1b[0m"
     imm item_idx = row_idx - 1
     imm es = ex.entries
     imm total = count of es
     if item_idx >= total:
         imm sp = ex_spaces(w)
-        return f"{sp}\x1b[90m|\x1b[0m"
+        return f"\x1b[48;5;234m{sp}\x1b[0m\x1b[38;5;238m│\x1b[0m"
     imm raw_name = explorer_text_at(es, item_idx)
     mut label: TEXT = f" {raw_name}"
     if ex_len(label) > w:
         label = ex_slice(label, 0, w)
     imm sp = ex_spaces(w - ex_len(label))
     if ex_eq(item_idx, ex.selected):
-        return f"\x1b[7m{label}{sp}\x1b[0m\x1b[90m|\x1b[0m"
-    return f"{label}{sp}\x1b[90m|\x1b[0m"
+        return f"\x1b[48;5;24;1;38;5;255m{label}{sp}\x1b[0m\x1b[38;5;238m│\x1b[0m"
+    return f"\x1b[48;5;234;38;5;250m{label}{sp}\x1b[0m\x1b[38;5;238m│\x1b[0m"
