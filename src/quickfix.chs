@@ -145,11 +145,11 @@ pub task qf_parse_output(output: TEXT) -> QuickfixList:
         qf = qf_parse_line(qf, qf_slice(output, start, n))
     return qf
 
-# Runs `chant check <path>` with stderr redirected to stdout so errors never corrupt raw UI.
+# Runs `chant check <path>`, capturing both stdout and stderr even when errors are found.
 pub task qf_run_chant_check(path: TEXT) -> QuickfixList:
     if path == "":
         return qf_empty()
-    capture exec ["sh", "-c", "chant check \"$1\" 2>&1", "--", path] = out or:
+    capture exec ["sh", "-c", "chant check \"$1\" 2>&1 || true", "--", path] = out or:
         return qf_parse_output(cmd_last_stderr())
     return qf_parse_output(out)
 

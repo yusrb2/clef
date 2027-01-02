@@ -75,23 +75,35 @@ pub task runner_height(rd: RunnerDrawer) -> NUMBER:
         return 0
     return 8
 
-# Runs `chant run <path>` (F5) with stderr redirected into stdout so errors never corrupt raw UI.
+# Runs `chant run <path>` (F5), capturing both stdout and stderr even on non-zero exit.
 pub task runner_run_file(path: TEXT) -> RunnerDrawer:
     if path == "":
         return RunnerDrawer(open: true, title: "Run", lines: rn_split_lines("Save file first."), scroll: 0)
-    capture exec ["sh", "-c", "chant run \"$1\" 2>&1", "--", path] = out or:
-        imm err_txt: TEXT = cmd_last_stderr()
-        imm body: TEXT = if err_txt != "" then err_txt else "Run failed — press Ctrl+B for diagnostics."
-        return RunnerDrawer(open: true, title: f"Run FAILED: {path}", lines: rn_split_lines(body), scroll: 0)
-    return RunnerDrawer(open: true, title: f"Run OK: {path}", lines: rn_split_lines(out), scroll: 0)
+    capture exec ["sh", "-c", "chant run \"$1\" 2>&1 || printf \"\\n__CLEF_FAIL__\\n\"", "--", path] = out or:
+        return RunnerDrawer(open: true, title: f"Run FAILED: {path}", lines: rn_split_lines("Run failed."), scroll: 0)
+    imm failed = rn_contains(out, "__CLEF_FAIL__")
+    imm cleaned = rn_strip_marker(out, "__CLEF_FAIL__")
+    imm title: TEXT = if failed then f"Run FAILED: {path}" else f"Run OK: {path}"
+    return RunnerDrawer(open: true, title: title, lines: rn_split_lines(cleaned), scroll: 0)
 
-# Runs `make test` (F6) with stderr redirected into stdout so errors never corrupt raw UI.
+# Runs `make test` (F6), capturing both stdout and stderr even on non-zero exit.
 pub task runner_run_tests() -> RunnerDrawer:
-    capture exec ["sh", "-c", "make test 2>&1"] = out or:
-        imm err_txt: TEXT = cmd_last_stderr()
-        imm body: TEXT = if err_txt != "" then err_txt else "Tests failed."
-        return RunnerDrawer(open: true, title: "Tests FAILED", lines: rn_split_lines(body), scroll: 0)
-    return RunnerDrawer(open: true, title: "Tests PASSED", lines: rn_split_lines(out), scroll: 0)
+    capture exec ["sh", "-c", "make test 2>&1 || printf \"\\n__CLEF_FAIL__\\n\""] = out or:
+        return RunnerDrawer(open: true, title: "Tests FAILED", lines: rn_split_lines("Tests failed."), scroll: 0)
+    imm failed = rn_contains(out, "__CLEF_FAIL__")
+    imm cleaned = rn_strip_marker(out, "__CLEF_FAIL__")
+    imm title: TEXT = if failed then "Tests FAILED" else "Tests PASSED"
+    return RunnerDrawer(open: true, title: title, lines: rn_split_lines(cleaned), scroll: 0)
+
+task rn_strip_marker(raw: TEXT, marker: TEXT) -> TEXT:
+    imm hn = rn_len(raw)
+    imm mn = rn_len(marker)
+    mut i: NUMBER = 0
+    while i + mn <= hn:
+        if rn_slice(raw, i, i + mn) == marker:
+            return rn_slice(raw, 0, i)
+        i += 1
+    return raw
 
 task rn_spaces(n: NUMBER) -> TEXT:
     mut out: TEXT = ""
