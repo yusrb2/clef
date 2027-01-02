@@ -175,3 +175,53 @@ task scan_bracket_bwd(text: TEXT, start: NUMBER, open_ch: TEXT, close_ch: TEXT) 
             return i
         i -= 1
     return -1
+
+# Returns true if byte `b` is horizontal whitespace (' ' or '\t').
+task eu_is_ws_byte(b: NUMBER) -> FLAG:
+    return (b > 31.5 and b < 32.5) or (b > 8.5 and b < 9.5)
+
+# Returns true if byte `b` is an identifier/word byte (A-Z, a-z, 0-9, '_', or '-').
+task eu_is_word_byte(b: NUMBER) -> FLAG:
+    if b >= 48 and b <= 57:
+        return true
+    if b >= 65 and b <= 90:
+        return true
+    if b >= 97 and b <= 122:
+        return true
+    return (b > 94.5 and b < 95.5) or (b > 44.5 and b < 45.5)
+
+# Finds the start column of the previous word (for Ctrl+Left / Alt+Backspace).
+pub task prev_word_col(line: TEXT, col: NUMBER) -> NUMBER:
+    imm n = eu_len(line)
+    imm sl = line[0..]
+    mut i: NUMBER = col
+    if i > n:
+        i = n
+    if i <= 0:
+        return 0
+    while i > 0 and eu_is_ws_byte(byte_at(sl, i - 1)):
+        i -= 1
+    if i <= 0:
+        return 0
+    imm want_word = eu_is_word_byte(byte_at(sl, i - 1))
+    while i > 0 and not eu_is_ws_byte(byte_at(sl, i - 1)) and eu_is_word_byte(byte_at(sl, i - 1)) == want_word:
+        i -= 1
+    return i
+
+# Finds the end column of the next word (for Ctrl+Right / Ctrl+Delete).
+pub task next_word_col(line: TEXT, col: NUMBER) -> NUMBER:
+    imm n = eu_len(line)
+    imm sl = line[0..]
+    mut i: NUMBER = col
+    if i < 0:
+        i = 0
+    if i >= n:
+        return n
+    while i < n and eu_is_ws_byte(byte_at(sl, i)):
+        i += 1
+    if i >= n:
+        return n
+    imm want_word = eu_is_word_byte(byte_at(sl, i))
+    while i < n and not eu_is_ws_byte(byte_at(sl, i)) and eu_is_word_byte(byte_at(sl, i)) == want_word:
+        i += 1
+    return i

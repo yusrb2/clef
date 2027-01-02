@@ -34,6 +34,13 @@ pub enum KeyKind:
     ShiftDown
     ShiftLeft
     ShiftRight
+    WordLeft
+    WordRight
+    ShiftWordLeft
+    ShiftWordRight
+    DeleteWordPrev
+    DeleteWordNext
+    CtrlA
     Home
     End
     PageUp
@@ -172,6 +179,12 @@ pub task term_write(frame: TEXT) -> INT:
 task read_raw_byte() -> NUMBER:
     return int_to_num(clef_term_read_byte())
 
+# Distinct `seq` argument prevents Chant IR CSE from deduplicating consecutive reads.
+task read_raw_byte_seq(seq: NUMBER) -> NUMBER:
+    if seq < -999999:
+        return -1
+    return int_to_num(clef_term_read_byte())
+
 # Parses an escape sequence after consuming leading ESC (0x1B).
 task parse_escape_seq() -> KeyEvent:
     imm b1 = read_raw_byte()
@@ -186,10 +199,12 @@ task parse_escape_seq() -> KeyEvent:
         70 -> return KeyEvent(kind: KeyKind.ProjectGrep, code: 70, ch: "")
         96 -> return KeyEvent(kind: KeyKind.ToggleDrawer, code: 96, ch: "")
         98 -> return KeyEvent(kind: KeyKind.PrevTab, code: 0, ch: "")
+        100 -> return KeyEvent(kind: KeyKind.DeleteWordNext, code: 100, ch: "")
         102 -> return KeyEvent(kind: KeyKind.NextTab, code: 0, ch: "")
         107 -> return KeyEvent(kind: KeyKind.QuickInfo, code: 107, ch: "")
         109 -> return KeyEvent(kind: KeyKind.MatchBracket, code: 109, ch: "")
         112 -> return KeyEvent(kind: KeyKind.CmdPalette, code: 0, ch: "")
+        127 -> return KeyEvent(kind: KeyKind.DeleteWordPrev, code: 127, ch: "")
         _ -> return KeyEvent(kind: KeyKind.Esc, code: 27, ch: "")
 
 # Parses an SS3 sequence after consuming ESC 'O'.
@@ -216,7 +231,7 @@ task parse_csi_seq() -> KeyEvent:
         70 -> return KeyEvent(kind: KeyKind.End, code: 0, ch: "")
         49 -> return parse_csi_1()
         50 -> return parse_csi_2()
-        51 -> return parse_tilde_key(KeyKind.Delete)
+        51 -> return parse_csi_3()
         52 -> return parse_tilde_key(KeyKind.End)
         53 -> return parse_csi_5_or_6(KeyKind.PageUp, KeyKind.PrevTab)
         54 -> return parse_csi_5_or_6(KeyKind.PageDown, KeyKind.NextTab)
@@ -273,14 +288,34 @@ task parse_csi_1() -> KeyEvent:
     if b3 == 57:
         return parse_f_key_mod(KeyKind.NextDiag, KeyKind.PrevDiag)
     if b3 == 59:
-        imm m = read_raw_byte()
-        imm dir = read_raw_byte()
+        imm m = read_raw_byte_seq(1)
+        imm dir = read_raw_byte_seq(2)
         if m == 50:
             return parse_shift_arrow(dir)
         if m == 51 and dir == 68:
             return KeyEvent(kind: KeyKind.PrevTab, code: 0, ch: "")
         if m == 51 and dir == 67:
             return KeyEvent(kind: KeyKind.NextTab, code: 0, ch: "")
+        if m == 53 and dir == 68:
+            return KeyEvent(kind: KeyKind.WordLeft, code: 0, ch: "")
+        if m == 53 and dir == 67:
+            return KeyEvent(kind: KeyKind.WordRight, code: 0, ch: "")
+        if m == 54 and dir == 68:
+            return KeyEvent(kind: KeyKind.ShiftWordLeft, code: 0, ch: "")
+        if m == 54 and dir == 67:
+            return KeyEvent(kind: KeyKind.ShiftWordRight, code: 0, ch: "")
+    return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+
+# Parses CSI '3~' (Delete) or '3;5~' (Ctrl+Delete -> delete next word).
+task parse_csi_3() -> KeyEvent:
+    imm b3 = read_raw_byte()
+    if b3 == 126:
+        return KeyEvent(kind: KeyKind.Delete, code: 0, ch: "")
+    if b3 == 59:
+        imm m = read_raw_byte_seq(1)
+        imm tail = read_raw_byte_seq(2)
+        if m == 53 and tail == 126:
+            return KeyEvent(kind: KeyKind.DeleteWordNext, code: 0, ch: "")
     return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
 
 # Parses CSI '24~' (F12 -> Go-to-Definition) or '24;2~' (Shift+F12 -> Find References).
@@ -296,8 +331,8 @@ task parse_f_key_mod(plain_kind: KeyKind, shift_kind: KeyKind) -> KeyEvent:
     if b == 126:
         return KeyEvent(kind: plain_kind, code: 0, ch: "")
     if b == 59:
-        imm m = read_raw_byte()
-        imm tail = read_raw_byte()
+        imm m = read_raw_byte_seq(1)
+        imm tail = read_raw_byte_seq(2)
         if m == 50 and tail == 126:
             return KeyEvent(kind: shift_kind, code: 0, ch: "")
     return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
@@ -316,8 +351,8 @@ task parse_csi_5_or_6(plain_kind: KeyKind, ctrl_kind: KeyKind) -> KeyEvent:
     if b3 == 126:
         return KeyEvent(kind: plain_kind, code: 0, ch: "")
     if b3 == 59:
-        imm m = read_raw_byte()
-        imm tail = read_raw_byte()
+        imm m = read_raw_byte_seq(1)
+        imm tail = read_raw_byte_seq(2)
         if m == 53 and tail == 126:
             return KeyEvent(kind: ctrl_kind, code: 0, ch: "")
     return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
@@ -340,6 +375,7 @@ pub task term_read_key() -> KeyEvent:
         return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
     match b:
         0 -> return KeyEvent(kind: KeyKind.CtrlSpace, code: 0, ch: "")
+        1 -> return KeyEvent(kind: KeyKind.CtrlA, code: 1, ch: "")
         2 -> return KeyEvent(kind: KeyKind.CtrlB, code: 2, ch: "")
         3 -> return KeyEvent(kind: KeyKind.CtrlC, code: 3, ch: "")
         4 -> return KeyEvent(kind: KeyKind.CtrlD, code: 4, ch: "")

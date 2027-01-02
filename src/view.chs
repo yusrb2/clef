@@ -1970,6 +1970,7 @@ task handle_normal_key_inner(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.Resize -> return apply_resize(st)
         term.KeyKind.Eof -> return handle_quit(st)
         term.KeyKind.CtrlQ -> return handle_quit(st)
+        term.KeyKind.CtrlA -> return handle_select_all(st)
         term.KeyKind.CtrlC -> return handle_ctrl_c(st)
         term.KeyKind.CtrlX -> return handle_ctrl_x(st)
         term.KeyKind.CtrlV -> return handle_ctrl_v(st)
@@ -1996,6 +1997,12 @@ task handle_normal_key_inner(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.ShiftDown -> return extend_selection(st, st.row + 1, st.col)
         term.KeyKind.ShiftLeft -> return extend_selection(st, st.row, u8.utf8_prev_col(buffer.buffer_line_at(st.buf, st.row), st.col))
         term.KeyKind.ShiftRight -> return extend_selection(st, st.row, u8.utf8_next_col(buffer.buffer_line_at(st.buf, st.row), st.col))
+        term.KeyKind.WordLeft -> return move_word_left(st)
+        term.KeyKind.WordRight -> return move_word_right(st)
+        term.KeyKind.ShiftWordLeft -> return extend_selection(st, st.row, eu.prev_word_col(buffer.buffer_line_at(st.buf, st.row), st.col))
+        term.KeyKind.ShiftWordRight -> return extend_selection(st, st.row, eu.next_word_col(buffer.buffer_line_at(st.buf, st.row), st.col))
+        term.KeyKind.DeleteWordPrev -> return handle_delete_word_prev(st)
+        term.KeyKind.DeleteWordNext -> return handle_delete_word_next(st)
         term.KeyKind.Home -> return handle_smart_home(st)
         term.KeyKind.End -> return move_cursor(st, st.row, buffer.buffer_line_len(st.buf, st.row))
         term.KeyKind.PageUp -> return move_cursor(st, st.row - vrows, st.col)
@@ -2026,16 +2033,90 @@ task handle_normal_key_inner(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.Char -> return handle_char(st, ev.ch)
         term.KeyKind.Esc -> return move_cursor(st, st.row, st.col)
 
+# Ctrl+A : Selects the entire buffer.
+task handle_select_all(st: EditorState) -> EditorState:
+    imm b = st.buf
+    imm total = buffer.buffer_line_count(b)
+    imm last_row: NUMBER = if total > 0 then total - 1 else 0
+    imm last_col = buffer.buffer_line_len(b, last_row)
+    imm e = st.ext
+    imm next_sel = selmod.Selection(active: true, anchor_row: 0, anchor_col: 0, end_row: last_row, end_col: last_col)
+    imm next_ext = EditorExtras(
+        sel: next_sel,
+        clipboard: e.clipboard,
+        qf: e.qf,
+        read_only: e.read_only,
+        loaded_mtime: e.loaded_mtime,
+        mtime_warned: e.mtime_warned,
+        split_mode: e.split_mode,
+        active_pane: e.active_pane,
+        split_pending: false,
+    )
+    return with_ext(st, next_ext, "Selected all")
+
+# Ctrl+Left : Jumps left to the previous word start (or previous line EOL).
+task move_word_left(st: EditorState) -> EditorState:
+    if st.col <= 0 and st.row > 0:
+        return move_cursor(st, st.row - 1, buffer.buffer_line_len(st.buf, st.row - 1))
+    imm line = buffer.buffer_line_at(st.buf, st.row)
+    return move_cursor(st, st.row, eu.prev_word_col(line, st.col))
+
+# Ctrl+Right : Jumps right to the next word end (or next line col 0).
+task move_word_right(st: EditorState) -> EditorState:
+    imm line = buffer.buffer_line_at(st.buf, st.row)
+    if st.col >= buffer.text_len(line):
+        imm total = buffer.buffer_line_count(st.buf)
+        if st.row + 1 < total:
+            return move_cursor(st, st.row + 1, 0)
+        return move_cursor(st, st.row, st.col)
+    return move_cursor(st, st.row, eu.next_word_col(line, st.col))
+
+# Deletes active multi-line selection if one exists.
+task delete_active_selection(st: EditorState) -> EditorState:
+    imm e = st.ext
+    imm norm = selmod.sel_normalize(e.sel)
+    return apply_edit(st, buffer.buffer_delete_range(st.buf, norm.start_row, norm.start_col, norm.end_row, norm.end_col), "")
+
+# Alt+Backspace : Deletes the previous word (or active selection).
+task handle_delete_word_prev(st: EditorState) -> EditorState:
+    imm e = st.ext
+    if e.read_only:
+        return ro_blocked(st)
+    if selmod.sel_has_range(e.sel):
+        return delete_active_selection(st)
+    if st.col <= 0:
+        return apply_edit(st, buffer.buffer_delete_char(st.buf, st.row, st.col), "")
+    imm line = buffer.buffer_line_at(st.buf, st.row)
+    imm target = eu.prev_word_col(line, st.col)
+    return apply_edit(st, buffer.buffer_delete_range(st.buf, st.row, target, st.row, st.col), "")
+
+# Ctrl+Delete / Alt+D : Deletes the next word (or active selection).
+task handle_delete_word_next(st: EditorState) -> EditorState:
+    imm e = st.ext
+    if e.read_only:
+        return ro_blocked(st)
+    if selmod.sel_has_range(e.sel):
+        return delete_active_selection(st)
+    imm line = buffer.buffer_line_at(st.buf, st.row)
+    if st.col >= buffer.text_len(line):
+        return apply_edit(st, buffer.buffer_delete_forward(st.buf, st.row, st.col), "")
+    imm target = eu.next_word_col(line, st.col)
+    return apply_edit(st, buffer.buffer_delete_range(st.buf, st.row, st.col, st.row, target), "")
+
 task handle_backspace(st: EditorState) -> EditorState:
     imm e = st.ext
     if e.read_only:
         return ro_blocked(st)
+    if selmod.sel_has_range(e.sel):
+        return delete_active_selection(st)
     return apply_edit(st, buffer.buffer_delete_char(st.buf, st.row, st.col), "")
 
 task handle_delete(st: EditorState) -> EditorState:
     imm e = st.ext
     if e.read_only:
         return ro_blocked(st)
+    if selmod.sel_has_range(e.sel):
+        return delete_active_selection(st)
     return apply_edit(st, buffer.buffer_delete_forward(st.buf, st.row, st.col), "")
 
 task handle_tab(st: EditorState) -> EditorState:
@@ -2478,6 +2559,10 @@ task handle_char(st: EditorState, ch: TEXT) -> EditorState:
             imm pair_txt: TEXT = f"{ch}{closer}"
             imm res = buffer.buffer_insert_char(b, st.row, st.col, pair_txt)
             return apply_edit(st, buffer.EditResult(buf: res.buf, row: res.row, col: res.col - 1), "")
+    if selmod.sel_has_range(e.sel):
+        imm norm = selmod.sel_normalize(e.sel)
+        imm del_res = buffer.buffer_delete_range(b, norm.start_row, norm.start_col, norm.end_row, norm.end_col)
+        return apply_edit(st, buffer.buffer_insert_char(del_res.buf, del_res.row, del_res.col, ch), "")
     return apply_edit(st, buffer.buffer_insert_char(b, st.row, st.col, ch), "")
 
 # Shared helper to run project grep into the Quickfix panel.

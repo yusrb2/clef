@@ -60,3 +60,14 @@ test "find_matching_bracket handles nested pairs forward and backward":
 test "join_lines_text trims leading whitespace of joined line":
     assert_eq(eu.join_lines_text("hello", "    world"), "hello world")
     assert_eq(eu.join_lines_text("hello", "   "), "hello")
+
+test "prev_word_col and next_word_col navigate across word boundaries":
+    imm line = "imm foo = bar(baz)"
+    assert_eq(eu.prev_word_col(line, 18), 17)
+    assert_eq(eu.prev_word_col(line, 17), 14)
+    assert_eq(eu.prev_word_col(line, 7), 4)
+    assert_eq(eu.prev_word_col(line, 0), 0)
+    assert_eq(eu.next_word_col(line, 0), 3)
+    assert_eq(eu.next_word_col(line, 3), 7)
+    assert_eq(eu.next_word_col(line, 10), 13)
+    assert_eq(eu.next_word_col(line, 18), 18)
