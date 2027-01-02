@@ -198,10 +198,10 @@ task format_modal_row(raw: TEXT, inner_w: NUMBER, col0: NUMBER, row_num: NUMBER,
         pad = 0
     imm sp = pal_spaces(pad)
     if is_sel:
-        return f"\x1b[{row_num};{col0}H\x1b[38;5;73m│\x1b[0m\x1b[48;5;24;1;38;5;255m{body}{sp}\x1b[0m\x1b[38;5;73m│\x1b[0m"
+        return f"\x1b[{row_num};{col0}H\x1b[38;5;179m│\x1b[0m\x1b[48;5;238;1;38;5;223m{body}{sp}\x1b[0m\x1b[38;5;179m│\x1b[0m"
     if is_dim:
-        return f"\x1b[{row_num};{col0}H\x1b[38;5;73m│\x1b[0m\x1b[48;5;235;38;5;244m{body}{sp}\x1b[0m\x1b[38;5;73m│\x1b[0m"
-    return f"\x1b[{row_num};{col0}H\x1b[38;5;73m│\x1b[0m\x1b[48;5;235;38;5;252m{body}{sp}\x1b[0m\x1b[38;5;73m│\x1b[0m"
+        return f"\x1b[{row_num};{col0}H\x1b[38;5;179m│\x1b[0m\x1b[48;5;235;38;5;244m{body}{sp}\x1b[0m\x1b[38;5;179m│\x1b[0m"
+    return f"\x1b[{row_num};{col0}H\x1b[38;5;179m│\x1b[0m\x1b[48;5;235;38;5;252m{body}{sp}\x1b[0m\x1b[38;5;179m│\x1b[0m"
 
 # Exact integer floor(x / 2) so ANSI cursor coordinates never contain ".5".
 task pal_half_floor(x: NUMBER) -> NUMBER:
@@ -236,9 +236,9 @@ pub task render_palette_overlay(
     mut hdr_pad: NUMBER = inner_w - pal_display_len(hdr_body)
     if hdr_pad < 0:
         hdr_pad = 0
-    mut out: TEXT = f"\x1b[2;{col0}H\x1b[38;5;73m╭{rule}╮\x1b[0m"
-    out = f"{out}\x1b[3;{col0}H\x1b[38;5;73m│\x1b[0m\x1b[48;5;236;1;38;5;255m{hdr_body}{pal_spaces(hdr_pad)}\x1b[0m\x1b[38;5;73m│\x1b[0m"
-    out = f"{out}\x1b[4;{col0}H\x1b[38;5;73m├\x1b[38;5;238m{rule}\x1b[38;5;73m┤\x1b[0m"
+    mut out: TEXT = f"\x1b[2;{col0}H\x1b[38;5;179m╭{rule}╮\x1b[0m"
+    out = f"{out}\x1b[3;{col0}H\x1b[38;5;179m│\x1b[0m\x1b[48;5;236;1;38;5;223m{hdr_body}{pal_spaces(hdr_pad)}\x1b[0m\x1b[38;5;179m│\x1b[0m"
+    out = f"{out}\x1b[4;{col0}H\x1b[38;5;179m├\x1b[38;5;238m{rule}\x1b[38;5;179m┤\x1b[0m"
     imm total = count of matches
     imm win_size: NUMBER = 12
     mut shown: NUMBER = total
@@ -247,7 +247,7 @@ pub task render_palette_overlay(
     if shown <= 0:
         imm empty_row = format_modal_row("   (no matches)", inner_w, col0, 5, false, true)
         imm ftr = format_modal_row("   Esc Close", inner_w, col0, 6, false, true)
-        return f"{out}{empty_row}{ftr}\x1b[7;{col0}H\x1b[38;5;73m╰{rule}╯\x1b[0m"
+        return f"{out}{empty_row}{ftr}\x1b[7;{col0}H\x1b[38;5;179m╰{rule}╯\x1b[0m"
     mut start_idx: NUMBER = 0
     if selected >= win_size:
         start_idx = selected - win_size + 1
@@ -267,6 +267,6 @@ pub task render_palette_overlay(
     imm div_r = 5 + shown
     imm ftr_r = 6 + shown
     imm bot_r = 7 + shown
-    out = f"{out}\x1b[{div_r};{col0}H\x1b[38;5;73m├\x1b[38;5;238m{rule}\x1b[38;5;73m┤\x1b[0m"
+    out = f"{out}\x1b[{div_r};{col0}H\x1b[38;5;179m├\x1b[38;5;238m{rule}\x1b[38;5;179m┤\x1b[0m"
     imm ftr = format_modal_row(f"  ↑↓ Navigate   Enter Select   Esc Close   ({total} items)", inner_w, col0, ftr_r, false, true)
-    return f"{out}{ftr}\x1b[{bot_r};{col0}H\x1b[38;5;73m╰{rule}╯\x1b[0m"
+    return f"{out}{ftr}\x1b[{bot_r};{col0}H\x1b[38;5;179m╰{rule}╯\x1b[0m"
