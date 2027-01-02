@@ -447,6 +447,15 @@ task scroll_viewport(st: EditorState, delta: NUMBER) -> EditorState:
         pal_sel: 0,
     )
 
+# Returns true when the full-screen welcome banner is currently shown.
+task is_welcome_active(st: EditorState) -> FLAG:
+    imm vrows = text_rows(st)
+    imm b = st.buf
+    imm total = buffer.buffer_line_count(b)
+    imm first = buffer.buffer_line_at(b, 0)
+    imm show_tabs = tabs.tabs_visible(st.tabbar)
+    return b.path == "" and not b.dirty and total <= 1 and first == "" and vrows >= 8 and st.cols >= 44 and not show_tabs
+
 # Handles SGR left-click: switches tab on row 1, opens sidebar file, or places cursor in text.
 task handle_mouse_click(st: EditorState, packed: NUMBER) -> EditorState:
     imm click_row: NUMBER = (packed - (packed % 10000)) / 10000
@@ -458,7 +467,7 @@ task handle_mouse_click(st: EditorState, packed: NUMBER) -> EditorState:
     imm o = st.opts
     imm d = st.ide
     imm ex = d.explorer
-    imm show_sidebar = ex.open and exmod.explorer_fits_terminal(st.cols)
+    imm show_sidebar = ex.open and exmod.explorer_fits_terminal(st.cols) and not is_welcome_active(st)
     if show_sidebar and click_col > st.cols - o.sidebar_width - 1:
         imm rel_r = click_row - top_offset
         if buffer.num_eq(rel_r, 1):
@@ -1447,8 +1456,8 @@ task submit_open_folder(st: EditorState) -> EditorState:
     imm target = trim st.prompt_input
     if target == "":
         return cancel_prompt(st)
-    if target does not exist:
-        return with_ide(st, st.ide, f"Folder not found: {target}")
+    if not exmod.explorer_is_dir(target):
+        return with_ide(st, st.ide, f"Not a folder: {target}")
     imm entries = exmod.explorer_scan_dir(target)
     imm d = st.ide
     imm next_ex = exmod.ExplorerState(open: true, selected: 0, entries: entries)
@@ -1832,9 +1841,7 @@ task open_palette(st: EditorState, mode: PromptMode) -> EditorState:
 
 task move_palette_sel(st: EditorState, delta: NUMBER) -> EditorState:
     imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
-    mut max_shown: NUMBER = count of filtered
-    if max_shown > 6:
-        max_shown = 6
+    imm max_shown: NUMBER = count of filtered
     if max_shown <= 0:
         return st
     mut next_sel: NUMBER = st.pal_sel + delta
@@ -2092,10 +2099,63 @@ pub task handle_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
         PromptMode.ReplaceConfirm -> return handle_replace_confirm_key(st, ev)
         _ -> return handle_prompt_key(st, ev)
 
+task close_autocomplete(st: EditorState) -> EditorState:
+    imm d = st.ide
+    imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: d.explorer, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
+    return with_ide(st, next_ide, "")
+
+task autocomplete_action(k: term.KeyKind) -> NUMBER:
+    match k:
+        term.KeyKind.Esc -> return 0
+        term.KeyKind.CtrlC -> return 0
+        term.KeyKind.Up -> return 1
+        term.KeyKind.Down -> return 2
+        term.KeyKind.Enter -> return 3
+        term.KeyKind.Tab -> return 3
+        _ -> return 4
+
+task handle_autocomplete_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
+    imm act = autocomplete_action(ev.kind)
+    imm d = st.ide
+    imm items = d.comp_items
+    imm n = count of items
+    mut next_sel: NUMBER = d.comp_sel
+    mut next_open: FLAG = false
+    mut msg: TEXT = ""
+    if buffer.num_eq(act, 1) and n > 0:
+        next_sel = d.comp_sel - 1
+        if next_sel < 0:
+            next_sel = n - 1
+        next_open = true
+        msg = "Autocomplete (Enter/Tab/Esc)"
+    if buffer.num_eq(act, 2) and n > 0:
+        next_sel = d.comp_sel + 1
+        if next_sel >= n:
+            next_sel = 0
+        next_open = true
+        msg = "Autocomplete (Enter/Tab/Esc)"
+    imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: d.explorer, runner: d.runner, outline_lines: d.outline_lines, comp_items: items, comp_sel: next_sel, comp_open: next_open)
+    imm updated = with_ide(st, next_ide, msg)
+    if buffer.num_eq(act, 3) and n > 0:
+        imm chosen = pal.palette_item_at(items, d.comp_sel)
+        if chosen != "":
+            imm b = updated.buf
+            imm line = buffer.buffer_line_at(b, updated.row)
+            imm prefix = cpmod.word_prefix_at(line, updated.col)
+            imm plen = buffer.text_len(prefix)
+            imm del_res = buffer.buffer_delete_range(b, updated.row, updated.col - plen, updated.row, updated.col)
+            return apply_edit(updated, buffer.buffer_insert_char(del_res.buf, del_res.row, del_res.col, chosen), "")
+    if buffer.num_eq(act, 4):
+        return handle_normal_key_inner(updated, ev)
+    return updated
+
 task handle_normal_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
     imm e = st.ext
     if e.split_pending:
         return handle_split_cmd(st, ev.ch)
+    imm d = st.ide
+    if d.comp_open:
+        return handle_autocomplete_key(st, ev)
     imm qf = e.qf
     if qf.open:
         return handle_quickfix_key(st, ev)

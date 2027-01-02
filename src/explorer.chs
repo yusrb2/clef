@@ -81,27 +81,66 @@ task ex_basename(p: TEXT) -> TEXT:
         return ex_slice(p, last_slash + 1, n)
     return p
 
-# Scans only the opened folder (`-maxdepth 1`), prepends `../`, tags dirs with trailing '/'.
-pub task explorer_scan_dir(root_dir: TEXT) -> LIST<TEXT>:
-    imm dir: TEXT = if root_dir == "" then "." else root_dir
-    mut out: LIST<TEXT> = []
-    add "../" to out
-    capture exec ["find", dir, "-maxdepth", "1", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", "-o", "-name", "target", "-o", "-name", "build", ")", "-prune", "-o", "-print"] = raw or:
-        return out
+# Counts UTF-8 codepoints (skipping continuation bytes 0x80..0xBF).
+task ex_display_len(s: TEXT) -> NUMBER:
+    imm n = ex_len(s)
+    imm sl = s[0..]
+    mut cols: NUMBER = 0
+    mut i: NUMBER = 0
+    while i < n:
+        imm b = byte_at(sl, i)
+        if b < 128 or b >= 192:
+            cols += 1
+        i += 1
+    return cols
+
+# Truncates `s` to at most `max_cols` UTF-8 codepoints without splitting multi-byte chars.
+task ex_truncate_cols(s: TEXT, max_cols: NUMBER) -> TEXT:
+    if max_cols <= 0:
+        return ""
+    imm n = ex_len(s)
+    imm sl = s[0..]
+    mut cols: NUMBER = 0
+    mut i: NUMBER = 0
+    while i < n:
+        imm b = byte_at(sl, i)
+        imm is_lead = b < 128 or b >= 192
+        if is_lead and cols >= max_cols:
+            return ex_slice(s, 0, i)
+        if is_lead:
+            cols += 1
+        i += 1
+    return s
+
+# Appends lines from `find` output to `out`, optionally tagging entries with trailing '/'.
+task ex_append_find_lines(raw: TEXT, is_dir: FLAG, out: LIST<TEXT>, limit: NUMBER) -> LIST<TEXT>:
+    mut acc: LIST<TEXT> = out
     imm n = ex_len(raw)
     imm sl = raw[0..]
     mut start: NUMBER = 0
-    mut added: NUMBER = 0
-    while start < n and added < 300:
+    mut added: NUMBER = count of acc
+    while start < n and added < limit:
         imm nl = ex_next_nl(sl, start, n)
         imm line = ex_slice(raw, start, nl)
         if ex_is_visible(line):
             imm clean: TEXT = if line starts with "./" then ex_slice(line, 2, ex_len(line)) else line
-            imm tagged: TEXT = if explorer_is_dir(clean) then f"{clean}/" else clean
-            add tagged to out
+            imm tagged: TEXT = if is_dir then f"{clean}/" else clean
+            add tagged to acc
             added += 1
         start = nl + 1
-    return out
+    return acc
+
+# Scans only the opened folder (`-maxdepth 1`) in 2 fast subprocesses (dirs first, then files).
+pub task explorer_scan_dir(root_dir: TEXT) -> LIST<TEXT>:
+    imm dir: TEXT = if root_dir == "" then "." else root_dir
+    mut out: LIST<TEXT> = []
+    add "../" to out
+    capture exec ["find", dir, "-maxdepth", "1", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", "-o", "-name", "target", "-o", "-name", "build", ")", "-prune", "-o", "-type", "d", "-print"] = dirs_raw or:
+        return out
+    out = ex_append_find_lines(dirs_raw, true, out, 300)
+    capture exec ["find", dir, "-maxdepth", "1", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", "-o", "-name", "target", "-o", "-name", "build", ")", "-prune", "-o", "-type", "f", "-print"] = files_raw or:
+        return out
+    return ex_append_find_lines(files_raw, false, out, 300)
 
 # Returns true when `path` is a directory (portable POSIX `test -d`).
 pub task explorer_is_dir(path: TEXT) -> FLAG:
@@ -156,12 +195,12 @@ pub task explorer_render_row_titled(ex: ExplorerState, row_idx: NUMBER, w: NUMBE
         return ""
     if ex_eq(row_idx, 0):
         imm hdr_raw: TEXT = if title == "" then "  EXPLORER" else f"  {title}"
-        imm hdr = ex_slice(hdr_raw, 0, w)
-        imm sp = ex_spaces(w - ex_len(hdr))
+        imm hdr = ex_truncate_cols(hdr_raw, w)
+        imm sp = ex_spaces(w - ex_display_len(hdr))
         return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;236;1;38;5;73m{hdr}{sp}\x1b[0m"
     if ex_eq(row_idx, 1):
-        imm bar_raw = ex_slice(" +New  ^Dir  xHide", 0, w)
-        imm bar_sp = ex_spaces(w - ex_len(bar_raw))
+        imm bar_raw = ex_truncate_cols(" +New  ^Dir  xHide", w)
+        imm bar_sp = ex_spaces(w - ex_display_len(bar_raw))
         return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;235;38;5;245m{bar_raw}{bar_sp}\x1b[0m"
     imm item_idx = row_idx - 2
     imm es = ex.entries
@@ -176,11 +215,8 @@ pub task explorer_render_row_titled(ex: ExplorerState, row_idx: NUMBER, w: NUMBE
     mut glyph: TEXT = "·"
     if is_dir_entry:
         glyph = "▸"
-    mut label: TEXT = f" {glyph} {raw_name}"
-    if ex_len(label) > w:
-        label = ex_slice(label, 0, w)
-    imm display_w = ex_len(label) - 1
-    mut pad: NUMBER = w - display_w
+    imm label: TEXT = ex_truncate_cols(f" {glyph} {raw_name}", w)
+    mut pad: NUMBER = w - ex_display_len(label)
     if pad < 0:
         pad = 0
     imm sp = ex_spaces(pad)

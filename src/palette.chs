@@ -172,11 +172,27 @@ task pal_display_len(s: TEXT) -> NUMBER:
         i += 1
     return cols
 
+# Truncates `s` to at most `max_cols` UTF-8 codepoints without splitting multi-byte chars.
+task pal_truncate_cols(s: TEXT, max_cols: NUMBER) -> TEXT:
+    if max_cols <= 0:
+        return ""
+    imm n = pal_len(s)
+    imm sl = s[0..]
+    mut cols: NUMBER = 0
+    mut i: NUMBER = 0
+    while i < n:
+        imm b = byte_at(sl, i)
+        imm is_lead = b < 128 or b >= 192
+        if is_lead and cols >= max_cols:
+            return pal_slice(s, 0, i)
+        if is_lead:
+            cols += 1
+        i += 1
+    return s
+
 # Renders one framed interior row inside the floating modal card.
 task format_modal_row(raw: TEXT, inner_w: NUMBER, col0: NUMBER, row_num: NUMBER, is_sel: FLAG, is_dim: FLAG) -> TEXT:
-    mut body: TEXT = raw
-    if pal_display_len(body) > inner_w:
-        body = pal_slice(body, 0, inner_w)
+    imm body: TEXT = pal_truncate_cols(raw, inner_w)
     mut pad: NUMBER = inner_w - pal_display_len(body)
     if pad < 0:
         pad = 0
@@ -216,9 +232,7 @@ pub task render_palette_overlay(
     imm rule = pal_repeat("─", inner_w)
     imm label: TEXT = if mode == PaletteMode.Commands then " > " else " File: "
     imm hdr_txt: TEXT = f"{label}{query}"
-    mut hdr_body: TEXT = hdr_txt
-    if pal_display_len(hdr_body) > inner_w:
-        hdr_body = pal_slice(hdr_body, 0, inner_w)
+    imm hdr_body: TEXT = pal_truncate_cols(hdr_txt, inner_w)
     mut hdr_pad: NUMBER = inner_w - pal_display_len(hdr_body)
     if hdr_pad < 0:
         hdr_pad = 0
