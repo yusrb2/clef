@@ -214,7 +214,7 @@ task ex_spaces(n: NUMBER) -> TEXT:
     return out
 
 # Renders a single row of the collapsible right sidebar (divider on left edge, width `w`).
-pub task explorer_render_row_titled(ex: ExplorerState, row_idx: NUMBER, w: NUMBER, title: TEXT) -> TEXT:
+pub task explorer_render_row_titled_h(ex: ExplorerState, row_idx: NUMBER, w: NUMBER, title: TEXT, max_rows: NUMBER) -> TEXT:
     if not ex.open:
         return ""
     if ex_eq(row_idx, 0):
@@ -225,10 +225,20 @@ pub task explorer_render_row_titled(ex: ExplorerState, row_idx: NUMBER, w: NUMBE
     if ex_eq(row_idx, 1):
         imm bar_raw = ex_truncate_cols(" +New   Open   Hide", w)
         imm bar_sp = ex_spaces(w - ex_display_len(bar_raw))
-        return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;235;38;5;245m{bar_raw}{bar_sp}\x1b[0m"
-    imm item_idx = row_idx - 2
+        return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;235;38;5;250m{bar_raw}{bar_sp}\x1b[0m"
+    if ex_eq(row_idx, 2):
+        imm rule = ex_repeat("─", w)
+        return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234;38;5;238m{rule}\x1b[0m"
     imm es = ex.entries
     imm total = count of es
+    if max_rows >= 6 and ex_eq(row_idx, max_rows - 2):
+        imm rule = ex_repeat("─", w)
+        return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234;38;5;238m{rule}\x1b[0m"
+    if max_rows >= 6 and ex_eq(row_idx, max_rows - 1):
+        imm ftr_raw = ex_truncate_cols(f" {total} items · .chs", w)
+        imm ftr_sp = ex_spaces(w - ex_display_len(ftr_raw))
+        return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;235;38;5;242m{ftr_raw}{ftr_sp}\x1b[0m"
+    imm item_idx = row_idx - 3
     if item_idx >= total:
         imm sp = ex_spaces(w)
         return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234m{sp}\x1b[0m"
@@ -236,9 +246,15 @@ pub task explorer_render_row_titled(ex: ExplorerState, row_idx: NUMBER, w: NUMBE
     imm is_dir_entry = raw_path ends with "/"
     imm trimmed_path: TEXT = if is_dir_entry then ex_slice(raw_path, 0, ex_len(raw_path) - 1) else raw_path
     imm raw_name = ex_basename(trimmed_path)
+    imm is_chs_entry = raw_name ends with ".chs"
+    imm is_doc_entry = (raw_name ends with ".md") or (raw_name ends with ".json") or (raw_name ends with ".toml")
     mut glyph: TEXT = "·"
     if is_dir_entry:
         glyph = "▸"
+    if is_chs_entry:
+        glyph = "◆"
+    if is_doc_entry:
+        glyph = "▫"
     imm label: TEXT = ex_truncate_cols(f" {glyph} {raw_name}", w)
     mut pad: NUMBER = w - ex_display_len(label)
     if pad < 0:
@@ -246,9 +262,26 @@ pub task explorer_render_row_titled(ex: ExplorerState, row_idx: NUMBER, w: NUMBE
     imm sp = ex_spaces(pad)
     if ex_eq(item_idx, ex.selected):
         return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;24;1;38;5;255m{label}{sp}\x1b[0m"
-    if glyph == "▸":
+    if is_dir_entry:
         return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234;1;38;5;73m{label}{sp}\x1b[0m"
+    if is_chs_entry:
+        return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234;38;5;179m{label}{sp}\x1b[0m"
+    if is_doc_entry:
+        return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234;38;5;246m{label}{sp}\x1b[0m"
     return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234;38;5;250m{label}{sp}\x1b[0m"
+
+# Repeats `ch` exactly `n` times.
+task ex_repeat(ch: TEXT, n: NUMBER) -> TEXT:
+    mut out: TEXT = ""
+    mut rem: NUMBER = n
+    while rem > 0:
+        out = f"{out}{ch}"
+        rem -= 1
+    return out
+
+# Renders a single row with a custom title and no pinned footer.
+pub task explorer_render_row_titled(ex: ExplorerState, row_idx: NUMBER, w: NUMBER, title: TEXT) -> TEXT:
+    return explorer_render_row_titled_h(ex, row_idx, w, title, 0)
 
 # Renders a single row with the default "EXPLORER" header title.
 pub task explorer_render_row(ex: ExplorerState, row_idx: NUMBER, w: NUMBER) -> TEXT:
