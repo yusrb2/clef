@@ -44,6 +44,10 @@ pub enum KeyKind:
     PrevTab
     NextTab
     GotoDef
+    FindRefs
+    QuickInfo
+    NextDiag
+    PrevDiag
     JumpBack
     CtrlO
     CtrlE
@@ -180,6 +184,7 @@ task parse_escape_seq() -> KeyEvent:
         96 -> return KeyEvent(kind: KeyKind.ToggleDrawer, code: 96, ch: "")
         98 -> return KeyEvent(kind: KeyKind.PrevTab, code: 0, ch: "")
         102 -> return KeyEvent(kind: KeyKind.NextTab, code: 0, ch: "")
+        107 -> return KeyEvent(kind: KeyKind.QuickInfo, code: 107, ch: "")
         109 -> return KeyEvent(kind: KeyKind.MatchBracket, code: 109, ch: "")
         112 -> return KeyEvent(kind: KeyKind.CmdPalette, code: 0, ch: "")
         _ -> return KeyEvent(kind: KeyKind.Esc, code: 27, ch: "")
@@ -251,7 +256,7 @@ task decode_mouse_press(btn: NUMBER, col: NUMBER, row: NUMBER) -> KeyEvent:
         return KeyEvent(kind: KeyKind.MouseClick, code: row * 10000 + col, ch: "")
     return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
 
-# Parses CSI '1~' (Home), '15~' (F5), '17~' (F6), '1;2A/B/C/D' (Shift+Arrows), or '1;3C/D' (Alt+Right/Alt+Left).
+# Parses CSI '1~' (Home), '15~' (F5), '17~' (F6), '19~'/'19;2~' (F8/Shift+F8), '1;2A/B/C/D', or '1;3C/D'.
 task parse_csi_1() -> KeyEvent:
     imm b3 = read_raw_byte()
     if b3 == 126:
@@ -260,6 +265,8 @@ task parse_csi_1() -> KeyEvent:
         return parse_tilde_key(KeyKind.RunF5)
     if b3 == 55:
         return parse_tilde_key(KeyKind.RunF6)
+    if b3 == 57:
+        return parse_f_key_mod(KeyKind.NextDiag, KeyKind.PrevDiag)
     if b3 == 59:
         imm m = read_raw_byte()
         imm dir = read_raw_byte()
@@ -271,11 +278,23 @@ task parse_csi_1() -> KeyEvent:
             return KeyEvent(kind: KeyKind.NextTab, code: 0, ch: "")
     return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
 
-# Parses CSI '24~' (F12 -> Go-to-Definition).
+# Parses CSI '24~' (F12 -> Go-to-Definition) or '24;2~' (Shift+F12 -> Find References).
 task parse_csi_2() -> KeyEvent:
     imm b3 = read_raw_byte()
     if b3 == 52:
-        return parse_tilde_key(KeyKind.GotoDef)
+        return parse_f_key_mod(KeyKind.GotoDef, KeyKind.FindRefs)
+    return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+
+# Parses trailing '~' or ';2~' for function keys supporting Shift modifier.
+task parse_f_key_mod(plain_kind: KeyKind, shift_kind: KeyKind) -> KeyEvent:
+    imm b = read_raw_byte()
+    if b == 126:
+        return KeyEvent(kind: plain_kind, code: 0, ch: "")
+    if b == 59:
+        imm m = read_raw_byte()
+        imm tail = read_raw_byte()
+        if m == 50 and tail == 126:
+            return KeyEvent(kind: shift_kind, code: 0, ch: "")
     return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
 
 task parse_shift_arrow(dir: NUMBER) -> KeyEvent:

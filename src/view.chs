@@ -319,7 +319,10 @@ pub task scroll_to_cursor(st: EditorState) -> EditorState:
 task render_status_bar(st: EditorState, cur_line: TEXT) -> TEXT:
     imm b = st.buf
     imm e = st.ext
+    imm d = st.ide
     imm file_label: TEXT = if b.path == "" then "[untitled]" else b.path
+    imm crumb_name = ixmod.idx_enclosing_symbol(d.symbols, b.path, st.row + 1)
+    imm crumb: TEXT = if crumb_name != "" then f" › {crumb_name}" else ""
     imm dirty_mark: TEXT = if b.dirty then " [*]" else ""
     imm ro_mark: TEXT = if e.read_only then " [RO]" else ""
     imm ln: NUMBER = st.row + 1
@@ -337,7 +340,7 @@ task render_status_bar(st: EditorState, cur_line: TEXT) -> TEXT:
         PromptMode.ReplaceQuery -> left = f" Replace find: {st.prompt_input}"
         PromptMode.ReplaceWith -> left = f" Replace '{st.last_query}' with: {st.prompt_input}"
         PromptMode.ReplaceConfirm -> left = f" '{st.last_query}' -> '{st.prompt_input}' [y:Replace n:Skip a:All Esc:Done]"
-        PromptMode.None -> left = f" {file_label}{dirty_mark}{ro_mark}  |  {status_or_sig(st, cur_line)}"
+        PromptMode.None -> left = f" {file_label}{crumb}{dirty_mark}{ro_mark}  |  {status_or_sig(st, cur_line)}"
     imm avail = st.cols - buffer.text_len(right)
     mut ltrim: TEXT = left
     if avail > 0 and buffer.text_len(ltrim) > avail:
@@ -1938,6 +1941,10 @@ task handle_normal_key_inner(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.PrevTab -> return switch_tab(st, -1)
         term.KeyKind.NextTab -> return switch_tab(st, 1)
         term.KeyKind.GotoDef -> return handle_goto_def(st)
+        term.KeyKind.FindRefs -> return handle_find_refs(st)
+        term.KeyKind.QuickInfo -> return handle_quick_info(st)
+        term.KeyKind.NextDiag -> return handle_step_diag(st, 1)
+        term.KeyKind.PrevDiag -> return handle_step_diag(st, -1)
         term.KeyKind.JumpBack -> return handle_jump_back(st)
         term.KeyKind.CtrlO -> return open_outline(st)
         term.KeyKind.CtrlE -> return toggle_explorer(st)
@@ -2077,6 +2084,63 @@ task handle_goto_def(st: EditorState) -> EditorState:
         pal_items: st.pal_items,
         pal_sel: 0,
     ))
+
+# Shift+F12 : Find all references of symbol under cursor across .chs files.
+task handle_find_refs(st: EditorState) -> EditorState:
+    imm b = st.buf
+    imm line = buffer.buffer_line_at(b, st.row)
+    imm word = cpmod.word_at_col(line, st.col)
+    if word == "":
+        return with_ide(st, st.ide, "No symbol under cursor")
+    return run_grep_to_quickfix(st, word, "ref(s)")
+
+# Alt+K : Show symbol signature & definition location in the status bar.
+task handle_quick_info(st: EditorState) -> EditorState:
+    imm b = st.buf
+    imm line = buffer.buffer_line_at(b, st.row)
+    imm word = cpmod.word_at_col(line, st.col)
+    if word == "":
+        return with_ide(st, st.ide, "No symbol under cursor")
+    imm d = st.ide
+    imm idx = ixmod.idx_reindex_file(d.symbols, b.path, buffer.buffer_to_text(b))
+    imm hit = ixmod.idx_lookup(idx, word)
+    if not hit.found:
+        return with_ide(st, d, f"No info for: {word}")
+    imm next_ide = IdeState(
+        symbols: idx,
+        jumps: d.jumps,
+        explorer: d.explorer,
+        runner: d.runner,
+        outline_lines: d.outline_lines,
+        comp_items: d.comp_items,
+        comp_sel: 0,
+        comp_open: false,
+    )
+    imm detail: TEXT = if hit.sig != "" then f"{hit.kind} {hit.sig} ({hit.file}:{hit.line})" else f"{hit.kind} {hit.name} ({hit.file}:{hit.line})"
+    return with_ide(st, next_ide, detail)
+
+# F8 / Shift+F8 : Jump directly to the next or previous diagnostic in the quickfix list.
+task handle_step_diag(st: EditorState, delta: NUMBER) -> EditorState:
+    imm e = st.ext
+    imm total = qfmod.qf_count(e.qf)
+    if total <= 0:
+        return with_ext(st, e, "No diagnostics")
+    imm next_qf = qfmod.qf_step(e.qf, delta)
+    imm next_ext = EditorExtras(
+        sel: e.sel,
+        clipboard: e.clipboard,
+        qf: next_qf,
+        read_only: e.read_only,
+        loaded_mtime: e.loaded_mtime,
+        mtime_warned: e.mtime_warned,
+        split_mode: e.split_mode,
+        active_pane: e.active_pane,
+        split_pending: false,
+    )
+    imm ln = qfmod.qf_num_at(next_qf.lines, next_qf.selected)
+    imm cl = qfmod.qf_num_at(next_qf.cols, next_qf.selected)
+    imm msg = qfmod.qf_text_at(next_qf.msgs, next_qf.selected)
+    return move_cursor_with_msg(with_ext(st, next_ext, msg), ln - 1, cl - 1, msg)
 
 # Alt+, : Jump back to previous location.
 task handle_jump_back(st: EditorState) -> EditorState:
@@ -2294,11 +2358,8 @@ task handle_char(st: EditorState, ch: TEXT) -> EditorState:
             return apply_edit(st, buffer.EditResult(buf: res.buf, row: res.row, col: res.col - 1), "")
     return apply_edit(st, buffer.buffer_insert_char(b, st.row, st.col, ch), "")
 
-# Runs project-wide grep and populates the Quickfix panel.
-task submit_project_grep(st: EditorState) -> EditorState:
-    imm q = st.prompt_input
-    if q == "":
-        return cancel_prompt(st)
+# Shared helper to run project grep into the Quickfix panel.
+task run_grep_to_quickfix(st: EditorState, q: TEXT, label: TEXT) -> EditorState:
     imm raw = grmod.grep_project_raw(q)
     imm qf_txt = grmod.grep_to_quickfix_text(raw)
     imm qf = qfmod.qf_parse_output(qf_txt)
@@ -2315,8 +2376,15 @@ task submit_project_grep(st: EditorState) -> EditorState:
         split_pending: false,
     )
     imm hits = qfmod.qf_count(qf)
-    imm msg: TEXT = if hits > 0 then f"{hits} grep match(es)" else f"No grep matches: {q}"
+    imm msg: TEXT = if hits > 0 then f"{hits} {label}: {q}" else f"No {label}: {q}"
     return with_ext(st, next_ext, msg)
+
+# Runs project-wide grep and populates the Quickfix panel.
+task submit_project_grep(st: EditorState) -> EditorState:
+    imm q = st.prompt_input
+    if q == "":
+        return cancel_prompt(st)
+    return run_grep_to_quickfix(st, q, "grep match(es)")
 
 # Ctrl+D : Selects word under cursor or jumps to its next occurrence.
 task handle_ctrl_d(st: EditorState) -> EditorState:

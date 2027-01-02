@@ -250,6 +250,23 @@ pub task idx_outline_lines(idx: SymbolIndex, path: TEXT) -> LIST<NUMBER>:
         i += 1
     return out
 
+# Returns the name of the closest symbol defined at or before `row_1based` in `path`.
+pub task idx_enclosing_symbol(idx: SymbolIndex, path: TEXT, row_1based: NUMBER) -> TEXT:
+    imm ns = idx.names
+    imm fs = idx.files
+    imm ls = idx.lines
+    imm total = count of ns
+    mut best_line: NUMBER = 0
+    mut best_name: TEXT = ""
+    mut i: NUMBER = 0
+    while i < total:
+        imm ln = ix_num_at(ls, i)
+        if ix_text_at(fs, i) == path and ln <= row_1based and ln >= best_line:
+            best_line = ln
+            best_name = ix_text_at(ns, i)
+        i += 1
+    return best_name
+
 # JumpStack helpers for Alt+, Jump Back navigation.
 pub task jump_empty() -> JumpStack:
     imm fs: LIST<TEXT> = []

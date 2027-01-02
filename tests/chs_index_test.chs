@@ -31,3 +31,11 @@ test "jump stack pushes, peeks, and pops LIFO":
     assert_eq(top.row, 10)
     imm s3 = ix.jump_pop(s2)
     assert_eq(ix.jump_peek(s3).file, "a.chs")
+
+test "idx_enclosing_symbol returns closest preceding symbol in file":
+    imm src = "record Box:\n    v: NUMBER\ntask alpha():\n    return\ntask beta():\n    return\n"
+    imm idx = ix.idx_index_text(ix.idx_empty(), "m.chs", src)
+    assert_eq(ix.idx_enclosing_symbol(idx, "m.chs", 2), "Box")
+    assert_eq(ix.idx_enclosing_symbol(idx, "m.chs", 4), "alpha")
+    assert_eq(ix.idx_enclosing_symbol(idx, "m.chs", 6), "beta")
+    assert_eq(ix.idx_enclosing_symbol(idx, "other.chs", 4), "")
