@@ -53,20 +53,20 @@ pub task fuzzy_match(query: TEXT, candidate: TEXT) -> FLAG:
         ci += 1
     return pal_eq(qi, qlen)
 
-# Built-in Command Palette actions.
+# Built-in Command Palette actions (most-used IDE actions first).
 pub task palette_commands() -> LIST<TEXT>:
     mut cmds: LIST<TEXT> = []
-    add "Toggle Line Numbers" to cmds
-    add "Reload File" to cmds
-    add "Switch Line Ending LF/CRLF" to cmds
-    add "Toggle Wrap" to cmds
-    add "Run chant check" to cmds
-    add "Format Document" to cmds
-    add "Open Config" to cmds
     add "Open Folder..." to cmds
     add "Toggle Explorer (Ctrl+E)" to cmds
     add "New File (Ctrl+N)" to cmds
     add "Help / Keybindings" to cmds
+    add "Toggle Line Numbers" to cmds
+    add "Toggle Wrap" to cmds
+    add "Switch Line Ending LF/CRLF" to cmds
+    add "Reload File" to cmds
+    add "Run chant check" to cmds
+    add "Format Document" to cmds
+    add "Open Config" to cmds
     return cmds
 
 # Returns true if a relative path should be hidden from Quick Switcher.

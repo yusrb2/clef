@@ -460,7 +460,12 @@ task handle_mouse_click(st: EditorState, packed: NUMBER) -> EditorState:
     imm ex = d.explorer
     imm show_sidebar = ex.open and exmod.explorer_fits_terminal(st.cols)
     if show_sidebar and click_col > st.cols - o.sidebar_width - 1:
-        return open_sidebar_file_at(st, click_row - top_offset - 1)
+        imm rel_r = click_row - top_offset
+        if buffer.num_eq(rel_r, 1):
+            return click_sidebar_action(st, click_col - (st.cols - o.sidebar_width))
+        if rel_r >= 2:
+            return open_sidebar_file_at(st, rel_r - 2)
+        return st
     imm total = buffer.buffer_line_count(st.buf)
     imm gw: NUMBER = if o.show_gutter then gutter_width(total) + 1 else 0
     imm target_r = st.row_offset + (click_row - top_offset)
@@ -468,6 +473,14 @@ task handle_mouse_click(st: EditorState, packed: NUMBER) -> EditorState:
     if target_c < 0:
         target_c = 0
     return move_cursor(st, target_r, target_c)
+
+# Dispatches clicks on the compact rightbar action row (`+New  ^Dir  xHide`).
+task click_sidebar_action(st: EditorState, local_x: NUMBER) -> EditorState:
+    if local_x <= 7:
+        return handle_new_file(st)
+    if local_x <= 13:
+        return enter_prompt(st, PromptMode.OpenFolder, ".")
+    return toggle_explorer(st)
 
 # Opens a file or drills into a folder when clicked in the right-edge sidebar.
 task open_sidebar_file_at(st: EditorState, idx: NUMBER) -> EditorState:

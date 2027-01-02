@@ -81,10 +81,11 @@ task ex_basename(p: TEXT) -> TEXT:
         return ex_slice(p, last_slash + 1, n)
     return p
 
-# Scans only the opened folder (`-maxdepth 1`), tagging dirs with trailing '/' (zero subprocesses per frame).
+# Scans only the opened folder (`-maxdepth 1`), prepends `../`, tags dirs with trailing '/'.
 pub task explorer_scan_dir(root_dir: TEXT) -> LIST<TEXT>:
     imm dir: TEXT = if root_dir == "" then "." else root_dir
     mut out: LIST<TEXT> = []
+    add "../" to out
     capture exec ["find", dir, "-maxdepth", "1", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", "-o", "-name", "target", "-o", "-name", "build", ")", "-prune", "-o", "-print"] = raw or:
         return out
     imm n = ex_len(raw)
@@ -158,7 +159,11 @@ pub task explorer_render_row_titled(ex: ExplorerState, row_idx: NUMBER, w: NUMBE
         imm hdr = ex_slice(hdr_raw, 0, w)
         imm sp = ex_spaces(w - ex_len(hdr))
         return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;236;1;38;5;73m{hdr}{sp}\x1b[0m"
-    imm item_idx = row_idx - 1
+    if ex_eq(row_idx, 1):
+        imm bar_raw = ex_slice(" +New  ^Dir  xHide", 0, w)
+        imm bar_sp = ex_spaces(w - ex_len(bar_raw))
+        return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;235;38;5;245m{bar_raw}{bar_sp}\x1b[0m"
+    imm item_idx = row_idx - 2
     imm es = ex.entries
     imm total = count of es
     if item_idx >= total:
