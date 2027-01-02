@@ -218,10 +218,10 @@ pub task explorer_render_row_titled_h(ex: ExplorerState, row_idx: NUMBER, w: NUM
     if not ex.open:
         return ""
     if ex_eq(row_idx, 0):
-        imm hdr_raw: TEXT = if title == "" then " ◇ EXPLORER" else f" ◇ {title}"
+        imm hdr_raw: TEXT = if title == "" then " ≡ EXPLORER" else f" ≡ {title}"
         imm hdr = ex_truncate_cols(hdr_raw, w)
         imm sp = ex_spaces(w - ex_display_len(hdr))
-        return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;236;1;38;5;179m{hdr}{sp}\x1b[0m"
+        return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;236;1;38;5;75m{hdr}{sp}\x1b[0m"
     if ex_eq(row_idx, 1):
         imm bar_raw = ex_truncate_cols(" +New   Open   Hide", w)
         imm bar_sp = ex_spaces(w - ex_display_len(bar_raw))
@@ -261,11 +261,11 @@ pub task explorer_render_row_titled_h(ex: ExplorerState, row_idx: NUMBER, w: NUM
         pad = 0
     imm sp = ex_spaces(pad)
     if ex_eq(item_idx, ex.selected):
-        return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;238;1;38;5;223m{label}{sp}\x1b[0m"
+        return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;24;1;38;5;255m{label}{sp}\x1b[0m"
     if is_dir_entry:
-        return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234;1;38;5;252m{label}{sp}\x1b[0m"
+        return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234;1;38;5;111m{label}{sp}\x1b[0m"
     if is_chs_entry:
-        return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234;38;5;179m{label}{sp}\x1b[0m"
+        return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234;38;5;75m{label}{sp}\x1b[0m"
     if is_doc_entry:
         return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234;38;5;246m{label}{sp}\x1b[0m"
     return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234;38;5;250m{label}{sp}\x1b[0m"
