@@ -120,12 +120,18 @@ def test_latency_and_rss() -> None:
     rss_start = read_rss_kb(proc.pid)
 
     times = []
-    for _ in range(100):
+    for i in range(100):
         t0 = time.monotonic()
-        os.write(master, b"\x1b[B")
+        seq = b"\x1b[B" if (i % 2 == 0) else b"\x1b[A"
+        os.write(master, seq)
         drain(master, 0.5)
         times.append((time.monotonic() - t0) * 1000.0)
     rss_end = read_rss_kb(proc.pid)
+
+    # Confirm duplicate-frame skip suppresses redundant writes (Up at line 1).
+    os.write(master, b"\x1b[A")
+    noop_bytes = drain(master, 0.05)
+    assert len(noop_bytes) == 0, f"expected 0 bytes for duplicate frame, got {len(noop_bytes)}"
 
     os.write(master, b"\x11")
     drain(master, 0.3)

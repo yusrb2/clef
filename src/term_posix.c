@@ -101,6 +101,8 @@ int64_t clef_async_poll(void) { return -1; }
 #define CLEF_FRAME_CAP (256u * 1024u)
 static char g_frame_buf[CLEF_FRAME_CAP];
 static size_t g_frame_len = 0;
+static char g_prev_frame[CLEF_FRAME_CAP];
+static size_t g_prev_frame_len = 0;
 
 /* Non-blocking async subprocess state (single active chant check job). */
 static int g_async_fd = -1;
@@ -129,6 +131,12 @@ int64_t clef_frame_append_cstr(void *ptr) {
 }
 
 int64_t clef_frame_flush(void) {
+    /* Skip identical frames completely (zero syscalls / zero terminal flicker). */
+    if (g_frame_len == g_prev_frame_len && g_frame_len > 0 &&
+        memcmp(g_frame_buf, g_prev_frame, g_frame_len) == 0) {
+        g_frame_len = 0;
+        return 0;
+    }
     size_t sent = 0;
     while (sent < g_frame_len) {
         ssize_t n = write(STDOUT_FILENO, g_frame_buf + sent, g_frame_len - sent);
@@ -138,8 +146,13 @@ int64_t clef_frame_flush(void) {
             continue;
         } else {
             g_frame_len = 0;
+            g_prev_frame_len = 0;
             return -1;
         }
+    }
+    if (g_frame_len <= CLEF_FRAME_CAP) {
+        memcpy(g_prev_frame, g_frame_buf, g_frame_len);
+        g_prev_frame_len = g_frame_len;
     }
     g_frame_len = 0;
     return (int64_t)sent;
@@ -238,6 +251,7 @@ void clef_term_restore(void) {
     }
     tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_orig_termios);
     g_raw_active = 0;
+    g_prev_frame_len = 0;
     /* Ensure cursor is visible, disable mouse tracking, and leave alternate screen. */
     const char *seq = "\x1b[?25h\x1b[?1006l\x1b[?1000l\x1b[?1049l\x1b[0m";
     size_t len = strlen(seq);
@@ -269,6 +283,7 @@ int64_t clef_term_enter_raw(void) {
     }
 
     g_raw_active = 1;
+    g_prev_frame_len = 0;
     atexit(clef_term_restore);
 
     struct sigaction sa;

@@ -34,6 +34,7 @@ pub enum PromptMode:
     ReplaceQuery
     ReplaceWith
     ReplaceConfirm
+    RenameSymbol
 
 # Toggleable editor UI flags controlled from the Command Palette or config.
 pub record UiOpts:
@@ -340,6 +341,7 @@ task render_status_bar(st: EditorState, cur_line: TEXT) -> TEXT:
         PromptMode.ReplaceQuery -> left = f" Replace find: {st.prompt_input}"
         PromptMode.ReplaceWith -> left = f" Replace '{st.last_query}' with: {st.prompt_input}"
         PromptMode.ReplaceConfirm -> left = f" '{st.last_query}' -> '{st.prompt_input}' [y:Replace n:Skip a:All Esc:Done]"
+        PromptMode.RenameSymbol -> left = f" Rename '{st.last_query}' -> {st.prompt_input}"
         PromptMode.None -> left = f" {file_label}{crumb}{dirty_mark}{ro_mark}  |  {status_or_sig(st, cur_line)}"
     imm avail = st.cols - buffer.text_len(right)
     mut ltrim: TEXT = left
@@ -1122,6 +1124,7 @@ task submit_prompt(st: EditorState) -> EditorState:
         PromptMode.ReplaceQuery -> return submit_replace_query(st)
         PromptMode.ReplaceWith -> return submit_replace_with(st)
         PromptMode.ReplaceConfirm -> return st
+        PromptMode.RenameSymbol -> return submit_rename_symbol(st)
         PromptMode.None -> return st
 
 task submit_goto_line(st: EditorState) -> EditorState:
@@ -1942,6 +1945,7 @@ task handle_normal_key_inner(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.NextTab -> return switch_tab(st, 1)
         term.KeyKind.GotoDef -> return handle_goto_def(st)
         term.KeyKind.FindRefs -> return handle_find_refs(st)
+        term.KeyKind.RenameSym -> return handle_start_rename(st)
         term.KeyKind.QuickInfo -> return handle_quick_info(st)
         term.KeyKind.NextDiag -> return handle_step_diag(st, 1)
         term.KeyKind.PrevDiag -> return handle_step_diag(st, -1)
@@ -2093,6 +2097,61 @@ task handle_find_refs(st: EditorState) -> EditorState:
     if word == "":
         return with_ide(st, st.ide, "No symbol under cursor")
     return run_grep_to_quickfix(st, word, "ref(s)")
+
+# F2 : Start renaming the symbol under the cursor in the active buffer.
+task handle_start_rename(st: EditorState) -> EditorState:
+    imm e = st.ext
+    if e.read_only:
+        return ro_blocked(st)
+    imm b = st.buf
+    imm line = buffer.buffer_line_at(b, st.row)
+    imm word = cpmod.word_at_col(line, st.col)
+    if word == "":
+        return with_ide(st, st.ide, "No symbol under cursor")
+    return EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: st.ext,
+        ide: st.ide,
+        row: st.row,
+        col: st.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: "",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.RenameSymbol,
+        prompt_input: word,
+        last_query: word,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    )
+
+# Applies F2 symbol rename across the active buffer (recorded in Piece Table undo log).
+task submit_rename_symbol(st: EditorState) -> EditorState:
+    imm old_name = st.last_query
+    imm new_name = st.prompt_input
+    if old_name == "" or new_name == "" or old_name == new_name:
+        return cancel_prompt(st)
+    imm res = buffer.buffer_replace_all(st.buf, old_name, new_name)
+    imm rb = res.buf
+    imm d = st.ide
+    imm next_idx = ixmod.idx_reindex_file(d.symbols, rb.path, buffer.buffer_to_text(rb))
+    imm next_ide = IdeState(
+        symbols: next_idx,
+        jumps: d.jumps,
+        explorer: d.explorer,
+        runner: d.runner,
+        outline_lines: d.outline_lines,
+        comp_items: d.comp_items,
+        comp_sel: 0,
+        comp_open: false,
+    )
+    imm updated = with_ide(st, next_ide, "")
+    return apply_edit(updated, buffer.EditResult(buf: rb, row: st.row, col: st.col), f"Renamed '{old_name}' -> '{new_name}'")
 
 # Alt+K : Show symbol signature & definition location in the status bar.
 task handle_quick_info(st: EditorState) -> EditorState:

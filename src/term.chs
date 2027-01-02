@@ -45,6 +45,7 @@ pub enum KeyKind:
     NextTab
     GotoDef
     FindRefs
+    RenameSym
     QuickInfo
     NextDiag
     PrevDiag
@@ -195,6 +196,7 @@ task parse_ss3_seq() -> KeyEvent:
     match b2:
         72 -> return KeyEvent(kind: KeyKind.Home, code: 0, ch: "")
         70 -> return KeyEvent(kind: KeyKind.End, code: 0, ch: "")
+        81 -> return KeyEvent(kind: KeyKind.RenameSym, code: 0, ch: "")
         _ -> return KeyEvent(kind: KeyKind.Esc, code: 27, ch: "")
 
 # Parses a CSI sequence after consuming ESC '['.
