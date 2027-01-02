@@ -566,17 +566,31 @@ task open_sidebar_file_at(st: EditorState, idx: NUMBER) -> EditorState:
         pal_sel: 0,
     )
 
-# Resizes the right-edge Explorer sidebar while dragging its border with the mouse.
+# Resizes the Explorer sidebar when dragging its border, otherwise selects text in the editor.
 task handle_mouse_drag(st: EditorState, packed: NUMBER) -> EditorState:
+    imm click_row: NUMBER = (packed - (packed % 10000)) / 10000
     imm click_col: NUMBER = packed % 10000
+    imm show_tabs = tabs.tabs_visible(st.tabbar)
+    imm top_offset: NUMBER = if show_tabs then 2 else 1
+    imm o = st.opts
+    imm e = st.ext
     imm d = st.ide
     imm ex = d.explorer
-    if not ex.open or not exmod.explorer_fits_terminal(st.cols):
-        return st
-    imm next_w = buffer.clamp_num(st.cols - click_col, 14, 48)
-    imm o = st.opts
-    if buffer.num_eq(next_w, o.sidebar_width):
-        return st
+    imm welcome = is_welcome_active(st)
+    imm show_sidebar = ex.open and exmod.explorer_fits_terminal(st.cols) and not welcome
+    imm border_col: NUMBER = st.cols - o.sidebar_width
+    imm near_border = show_sidebar and click_col >= border_col - 2 and click_col <= border_col + 2 and not selmod.sel_has_range(e.sel)
+    mut do_resize: FLAG = false
+    mut next_w: NUMBER = o.sidebar_width
+    if near_border:
+        next_w = buffer.clamp_num(st.cols - click_col, 14, 48)
+        do_resize = not buffer.num_eq(next_w, o.sidebar_width)
+    imm total = buffer.buffer_line_count(st.buf)
+    imm gw: NUMBER = if o.show_gutter then gutter_width(total) + 1 else 0
+    imm do_select = not do_resize and not welcome and not (show_sidebar and click_col > border_col - 1)
+    imm target_r = buffer.clamp_num(st.row_offset + (click_row - top_offset), 0, total - 1)
+    imm line_len = buffer.buffer_line_len(st.buf, target_r)
+    imm target_c = buffer.clamp_num(st.col_offset + (click_col - gw - 1), 0, line_len)
     imm next_opts = UiOpts(
         show_gutter: o.show_gutter,
         wrap_lines: o.wrap_lines,
@@ -588,7 +602,44 @@ task handle_mouse_drag(st: EditorState, packed: NUMBER) -> EditorState:
         auto_pair: o.auto_pair,
         auto_indent: o.auto_indent,
     )
-    return with_opts_and_close(st, next_opts, f"Sidebar: {next_w} cols")
+    mut next_sel = e.sel
+    if do_select:
+        next_sel = selmod.sel_extend(e.sel, st.row, st.col, target_r, target_c)
+    imm next_r: NUMBER = if do_select then target_r else st.row
+    imm next_c: NUMBER = if do_select then target_c else st.col
+    imm next_msg: TEXT = if do_resize then f"Sidebar: {next_w} cols" else st.status_msg
+    imm next_ext = EditorExtras(
+        sel: next_sel,
+        clipboard: e.clipboard,
+        qf: e.qf,
+        read_only: e.read_only,
+        loaded_mtime: e.loaded_mtime,
+        mtime_warned: e.mtime_warned,
+        split_mode: e.split_mode,
+        active_pane: e.active_pane,
+        split_pending: false,
+    )
+    return scroll_to_cursor(EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: next_opts,
+        ext: next_ext,
+        ide: d,
+        row: next_r,
+        col: next_c,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: next_msg,
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    ))
 
 # Switches directly to the clicked tab in the top tabline.
 task click_on_tabline(st: EditorState, click_col: NUMBER) -> EditorState:
