@@ -621,18 +621,41 @@ task render_help_overlay(cols: NUMBER) -> TEXT:
     imm body = pal.render_palette_overlay(pal.PaletteMode.Commands, "clef v1.0.0 Keybindings", lines, 0, cols)
     return f"\x1b[1;1H{body}"
 
-# Renders a subtle minimal welcome banner on an empty untitled buffer.
+# Renders a centered, editorial welcome screen on an empty untitled buffer.
 task render_welcome_banner(st: EditorState, total: NUMBER, first_line: TEXT, vrows: NUMBER, sidebar_w: NUMBER) -> TEXT:
     imm b = st.buf
     if b.path != "" or total > 1 or first_line != "" or vrows < 8 or st.cols < 44:
         return ""
-    imm r0: NUMBER = (vrows / 2) - 2
-    imm col: NUMBER = sidebar_w + 6
-    imm t1: TEXT = f"\x1b[{r0};{col}H\x1b[2mclef v1.0.0 — zero-dependency editor for Chant\x1b[0m"
-    imm t2: TEXT = f"\x1b[{r0 + 2};{col}H\x1b[2mCtrl+P  Open file      Alt+P  Commands\x1b[0m"
-    imm t3: TEXT = f"\x1b[{r0 + 3};{col}H\x1b[2mCtrl+E  Explorer       F1     Keybinding help\x1b[0m"
-    imm t4: TEXT = f"\x1b[{r0 + 4};{col}H\x1b[2mStart typing to dismiss...\x1b[0m"
-    return f"{t1}{t2}{t3}{t4}"
+    imm avail_w: NUMBER = st.cols - sidebar_w
+    if vrows < 20 or avail_w < 56:
+        imm cr: NUMBER = (vrows / 2) - 2
+        imm cc: NUMBER = sidebar_w + buffer.clamp_num((avail_w - 36) / 2, 2, avail_w)
+        imm s1: TEXT = f"\x1b[{cr};{cc}H\x1b[1;38;5;73mclef\x1b[0m \x1b[38;5;242mv1.0.0 · micro-IDE for chant\x1b[0m"
+        imm s2: TEXT = f"\x1b[{cr + 2};{cc}H\x1b[38;5;73mCtrl+P\x1b[0m \x1b[38;5;250mOpen\x1b[0m   \x1b[38;5;73mAlt+P\x1b[0m \x1b[38;5;250mCmds\x1b[0m   \x1b[38;5;73mF1\x1b[0m \x1b[38;5;250mHelp\x1b[0m"
+        imm s3: TEXT = f"\x1b[{cr + 4};{cc}H\x1b[2mstart typing to begin...\x1b[0m"
+        return f"{s1}{s2}{s3}"
+    imm box_w: NUMBER = 52
+    imm r0: NUMBER = buffer.clamp_num((vrows - 18) / 2, 2, vrows)
+    imm c0: NUMBER = sidebar_w + buffer.clamp_num((avail_w - box_w) / 2, 2, avail_w)
+    imm top: TEXT = f"\x1b[{r0};{c0}H\x1b[38;5;238m╭──────────────────────────────────────────────────╮\x1b[0m"
+    imm l1: TEXT = f"\x1b[{r0 + 1};{c0}H\x1b[38;5;238m│\x1b[0m         \x1b[1;38;5;73m██████╗██╗     ███████╗███████╗\x1b[0m          \x1b[38;5;238m│\x1b[0m"
+    imm l2: TEXT = f"\x1b[{r0 + 2};{c0}H\x1b[38;5;238m│\x1b[0m        \x1b[1;38;5;73m██╔════╝██║     ██╔════╝██╔════╝\x1b[0m          \x1b[38;5;238m│\x1b[0m"
+    imm l3: TEXT = f"\x1b[{r0 + 3};{c0}H\x1b[38;5;238m│\x1b[0m        \x1b[1;38;5;73m██║     ██║     █████╗  █████╗  \x1b[0m          \x1b[38;5;238m│\x1b[0m"
+    imm l4: TEXT = f"\x1b[{r0 + 4};{c0}H\x1b[38;5;238m│\x1b[0m        \x1b[1;38;5;73m██║     ██║     ██╔══╝  ██╔══╝  \x1b[0m          \x1b[38;5;238m│\x1b[0m"
+    imm l5: TEXT = f"\x1b[{r0 + 5};{c0}H\x1b[38;5;238m│\x1b[0m        \x1b[1;38;5;73m╚██████╗███████╗███████╗██║     \x1b[0m          \x1b[38;5;238m│\x1b[0m"
+    imm l6: TEXT = f"\x1b[{r0 + 6};{c0}H\x1b[38;5;238m│\x1b[0m         \x1b[1;38;5;73m╚═════╝╚══════╝╚══════╝╚═╝     \x1b[0m          \x1b[38;5;238m│\x1b[0m"
+    imm l7: TEXT = f"\x1b[{r0 + 7};{c0}H\x1b[38;5;238m│                                                  │\x1b[0m"
+    imm l8: TEXT = f"\x1b[{r0 + 8};{c0}H\x1b[38;5;238m│\x1b[0m     \x1b[38;5;245mv1.0.0  ·  zero-dep micro-IDE for chant\x1b[0m      \x1b[38;5;238m│\x1b[0m"
+    imm l9: TEXT = f"\x1b[{r0 + 9};{c0}H\x1b[38;5;238m│  ──────────────────────────────────────────────  │\x1b[0m"
+    imm l10: TEXT = f"\x1b[{r0 + 10};{c0}H\x1b[38;5;238m│\x1b[0m         \x1b[38;5;73mCtrl+P\x1b[0m   \x1b[38;5;252mQuick Open file\x1b[0m                 \x1b[38;5;238m│\x1b[0m"
+    imm l11: TEXT = f"\x1b[{r0 + 11};{c0}H\x1b[38;5;238m│\x1b[0m         \x1b[38;5;73mAlt+P\x1b[0m    \x1b[38;5;252mCommand Palette\x1b[0m                 \x1b[38;5;238m│\x1b[0m"
+    imm l12: TEXT = f"\x1b[{r0 + 12};{c0}H\x1b[38;5;238m│\x1b[0m         \x1b[38;5;73mCtrl+E\x1b[0m   \x1b[38;5;252mProject Explorer\x1b[0m                \x1b[38;5;238m│\x1b[0m"
+    imm l13: TEXT = f"\x1b[{r0 + 13};{c0}H\x1b[38;5;238m│\x1b[0m         \x1b[38;5;73mF1\x1b[0m       \x1b[38;5;252mKeybindings & Help\x1b[0m              \x1b[38;5;238m│\x1b[0m"
+    imm l14: TEXT = f"\x1b[{r0 + 14};{c0}H\x1b[38;5;238m│\x1b[0m         \x1b[38;5;73mCtrl+Q\x1b[0m   \x1b[38;5;252mQuit\x1b[0m                            \x1b[38;5;238m│\x1b[0m"
+    imm l15: TEXT = f"\x1b[{r0 + 15};{c0}H\x1b[38;5;238m│                                                  │\x1b[0m"
+    imm l16: TEXT = f"\x1b[{r0 + 16};{c0}H\x1b[38;5;238m│\x1b[0m             \x1b[2;38;5;244mstart typing to begin...\x1b[0m             \x1b[38;5;238m│\x1b[0m"
+    imm bot: TEXT = f"\x1b[{r0 + 17};{c0}H\x1b[38;5;238m╰──────────────────────────────────────────────────╯\x1b[0m"
+    return f"{top}{l1}{l2}{l3}{l4}{l5}{l6}{l7}{l8}{l9}{l10}{l11}{l12}{l13}{l14}{l15}{l16}{bot}"
 
 # Renders the floating command palette, outline, help, or autocomplete popup overlay.
 task render_active_palette(st: EditorState) -> TEXT:
