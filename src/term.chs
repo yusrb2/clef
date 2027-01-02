@@ -40,6 +40,11 @@ pub enum KeyKind:
     ShiftWordRight
     DeleteWordPrev
     DeleteWordNext
+    DeleteLine
+    SelectLine
+    MoveLineUp
+    MoveLineDown
+    NewFile
     CtrlA
     Home
     End
@@ -309,6 +314,10 @@ task parse_csi_1() -> KeyEvent:
             return KeyEvent(kind: KeyKind.PrevTab, code: 0, ch: "")
         if m == 51 and dir == 67:
             return KeyEvent(kind: KeyKind.NextTab, code: 0, ch: "")
+        if m == 51 and dir == 65:
+            return KeyEvent(kind: KeyKind.MoveLineUp, code: 0, ch: "")
+        if m == 51 and dir == 66:
+            return KeyEvent(kind: KeyKind.MoveLineDown, code: 0, ch: "")
         if m == 53 and dir == 68:
             return KeyEvent(kind: KeyKind.WordLeft, code: 0, ch: "")
         if m == 53 and dir == 67:
@@ -382,6 +391,8 @@ task parse_tilde_key(kind: KeyKind) -> KeyEvent:
 
 # Reads the next keyboard or resize event from the terminal.
 pub task term_read_key() -> KeyEvent:
+    if term_poll_resize():
+        return KeyEvent(kind: KeyKind.Resize, code: 0, ch: "")
     imm b = read_raw_byte()
     if b < -1.5:
         return KeyEvent(kind: KeyKind.Eof, code: 0, ch: "")
@@ -401,7 +412,10 @@ pub task term_read_key() -> KeyEvent:
         8 -> return KeyEvent(kind: KeyKind.CtrlH, code: 8, ch: "")
         9 -> return KeyEvent(kind: KeyKind.Tab, code: 9, ch: "")
         10 -> return KeyEvent(kind: KeyKind.CtrlJ, code: 10, ch: "")
+        11 -> return KeyEvent(kind: KeyKind.DeleteLine, code: 11, ch: "")
+        12 -> return KeyEvent(kind: KeyKind.SelectLine, code: 12, ch: "")
         13 -> return KeyEvent(kind: KeyKind.Enter, code: 13, ch: "")
+        14 -> return KeyEvent(kind: KeyKind.NewFile, code: 14, ch: "")
         15 -> return KeyEvent(kind: KeyKind.CtrlO, code: 15, ch: "")
         16 -> return KeyEvent(kind: KeyKind.CtrlP, code: 16, ch: "")
         17 -> return KeyEvent(kind: KeyKind.CtrlQ, code: 17, ch: "")

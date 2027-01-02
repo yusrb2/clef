@@ -35,6 +35,7 @@ pub enum PromptMode:
     ReplaceWith
     ReplaceConfirm
     RenameSymbol
+    OpenFolder
     Help
 
 # Toggleable editor UI flags controlled from the Command Palette or config.
@@ -346,6 +347,7 @@ task render_status_bar(st: EditorState, cur_line: TEXT) -> TEXT:
         PromptMode.ReplaceWith -> left = f" Replace '{st.last_query}' with: {st.prompt_input}"
         PromptMode.ReplaceConfirm -> left = f" '{st.last_query}' -> '{st.prompt_input}' [y:Replace n:Skip a:All Esc:Done]"
         PromptMode.RenameSymbol -> left = f" Rename '{st.last_query}' -> {st.prompt_input}"
+        PromptMode.OpenFolder -> left = f" Open folder: {st.prompt_input}"
         PromptMode.Help -> left = " clef Help — Press Esc, Enter, or F1 to close"
         PromptMode.None -> left = f" {file_label}{crumb}{dirty_mark}{ro_mark}  |  {status_or_sig(st, cur_line)}"
     imm avail = st.cols - buffer.text_len(right)
@@ -356,7 +358,7 @@ task render_status_bar(st: EditorState, cur_line: TEXT) -> TEXT:
     if gap < 0:
         gap = 0
     imm filler = make_spaces(gap)
-    return f"\x1b[7m{ltrim}{filler}{right}\x1b[0m"
+    return f"\x1b[48;5;236;38;5;252m{ltrim}{filler}\x1b[38;5;73m{right}\x1b[0m"
 
 # Shows live function signature help, status message, or a compact contextual hint.
 task status_or_sig(st: EditorState, cur_line: TEXT) -> TEXT:
@@ -615,6 +617,8 @@ task render_help_overlay(cols: NUMBER) -> TEXT:
     add "Ctrl+P Files   Alt+P Commands  Ctrl+E Explorer" to lines
     add "Ctrl+O Outline Ctrl+/ Comment  Ctrl+D Next word" to lines
     add "Ctrl+C/X/V Copy/Cut/Paste      Shift+Arrows Select" to lines
+    add "Ctrl+A All  Ctrl+L Sel line    Ctrl+K Del line" to lines
+    add "Ctrl+N New  Alt+Up/Dn Move ln  Ctrl+Del/Alt+BS Word" to lines
     add "F12 / Alt+. Def  Shift+F12 Refs  Alt+, Back" to lines
     add "F2 Rename      Alt+K Info      F8/S-F8 Next/Prev Err" to lines
     add "Ctrl+B Check   F5 Build/Run    F6 Test   Ctrl+` Log" to lines
@@ -1191,6 +1195,7 @@ task submit_prompt(st: EditorState) -> EditorState:
         PromptMode.ReplaceWith -> return submit_replace_with(st)
         PromptMode.ReplaceConfirm -> return st
         PromptMode.RenameSymbol -> return submit_rename_symbol(st)
+        PromptMode.OpenFolder -> return submit_open_folder(st)
         PromptMode.Help -> return cancel_prompt(st)
         PromptMode.None -> return st
 
@@ -1377,8 +1382,71 @@ task submit_palette_cmd(st: EditorState) -> EditorState:
         "Run chant check" -> return handle_run_check(st)
         "Format Document" -> return handle_format_doc(st)
         "Open Config" -> return open_config_cmd(st)
+        "Open Folder..." -> return enter_prompt(st, PromptMode.OpenFolder, ".")
+        "New File (Ctrl+N)" -> return handle_new_file(st)
         "Help / Keybindings" -> return open_help_cmd(st)
         _ -> return cancel_prompt(st)
+
+# Opens a folder path in the Explorer sidebar (from Alt+P -> Open Folder...).
+task submit_open_folder(st: EditorState) -> EditorState:
+    imm target = trim st.prompt_input
+    if target == "":
+        return cancel_prompt(st)
+    if target does not exist:
+        return with_ide(st, st.ide, f"Folder not found: {target}")
+    imm entries = exmod.explorer_scan_dir(target)
+    imm d = st.ide
+    imm next_ex = exmod.ExplorerState(open: true, selected: 0, entries: entries)
+    imm next_ide = IdeState(
+        symbols: d.symbols,
+        jumps: d.jumps,
+        explorer: next_ex,
+        runner: d.runner,
+        outline_lines: d.outline_lines,
+        comp_items: d.comp_items,
+        comp_sel: 0,
+        comp_open: false,
+    )
+    return with_ide(st, next_ide, f"Folder: {target} ({count of entries} files)")
+
+# Ctrl+N : Creates a new empty untitled tab and switches to it.
+task handle_new_file(st: EditorState) -> EditorState:
+    imm b = st.buf
+    imm saved_tb = tabs.tabs_store_active(
+        st.tabbar,
+        b.path,
+        buffer.buffer_to_text(b),
+        b.dirty,
+        st.row,
+        st.col,
+        st.row_offset,
+        st.col_offset,
+    )
+    imm fresh = buffer.buffer_empty()
+    imm next_tb0 = tabs.tabs_add(saved_tb, "", "")
+    imm next_tb = tabs.tabs_set_active(next_tb0, tabs.tabs_count(next_tb0) - 1)
+    imm e = st.ext
+    return EditorState(
+        buf: fresh,
+        tabbar: next_tb,
+        opts: st.opts,
+        ext: default_extras("", e.read_only),
+        ide: st.ide,
+        row: 0,
+        col: 0,
+        row_offset: 0,
+        col_offset: 0,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: "New file",
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: PromptMode.None,
+        prompt_input: "",
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    )
 
 task open_help_cmd(st: EditorState) -> EditorState:
     return enter_prompt(st, PromptMode.Help, "")
@@ -2032,6 +2100,11 @@ task handle_normal_key_inner(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.ShiftWordRight -> return extend_selection(st, st.row, eu.next_word_col(buffer.buffer_line_at(st.buf, st.row), st.col))
         term.KeyKind.DeleteWordPrev -> return handle_delete_word_prev(st)
         term.KeyKind.DeleteWordNext -> return handle_delete_word_next(st)
+        term.KeyKind.DeleteLine -> return handle_delete_line_key(st)
+        term.KeyKind.SelectLine -> return handle_select_line(st)
+        term.KeyKind.MoveLineUp -> return handle_move_line(st, -1)
+        term.KeyKind.MoveLineDown -> return handle_move_line(st, 1)
+        term.KeyKind.NewFile -> return handle_new_file(st)
         term.KeyKind.Home -> return handle_smart_home(st)
         term.KeyKind.End -> return move_cursor(st, st.row, buffer.buffer_line_len(st.buf, st.row))
         term.KeyKind.PageUp -> return move_cursor(st, st.row - vrows, st.col)
@@ -2061,6 +2134,47 @@ task handle_normal_key_inner(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.Tab -> return handle_tab(st)
         term.KeyKind.Char -> return handle_char(st, ev.ch)
         term.KeyKind.Esc -> return move_cursor(st, st.row, st.col)
+
+# Ctrl+L : Selects the current line (VS Code style).
+task handle_select_line(st: EditorState) -> EditorState:
+    imm line_len = buffer.buffer_line_len(st.buf, st.row)
+    imm e = st.ext
+    imm next_sel = selmod.Selection(active: true, anchor_row: st.row, anchor_col: 0, end_row: st.row, end_col: line_len)
+    imm next_ext = EditorExtras(
+        sel: next_sel,
+        clipboard: e.clipboard,
+        qf: e.qf,
+        read_only: e.read_only,
+        loaded_mtime: e.loaded_mtime,
+        mtime_warned: e.mtime_warned,
+        split_mode: e.split_mode,
+        active_pane: e.active_pane,
+        split_pending: false,
+    )
+    return with_ext(st, next_ext, "Selected line")
+
+# Ctrl+K : Deletes the current line (undoable via Ctrl+Z).
+task handle_delete_line_key(st: EditorState) -> EditorState:
+    imm e = st.ext
+    if e.read_only:
+        return ro_blocked(st)
+    return apply_edit(st, buffer.buffer_delete_line(st.buf, st.row), "Deleted line")
+
+# Alt+Up / Alt+Down : Swaps the current line with the line above or below (VS Code style).
+task handle_move_line(st: EditorState, delta: NUMBER) -> EditorState:
+    imm e = st.ext
+    if e.read_only:
+        return ro_blocked(st)
+    imm b = st.buf
+    imm total = buffer.buffer_line_count(b)
+    imm target_row = st.row + delta
+    if target_row < 0 or target_row >= total:
+        return st
+    imm cur_line = buffer.buffer_line_at(b, st.row)
+    imm other_line = buffer.buffer_line_at(b, target_row)
+    imm r1 = buffer.buffer_replace_line(b, st.row, other_line, st.col)
+    imm r2 = buffer.buffer_replace_line(r1.buf, target_row, cur_line, st.col)
+    return apply_edit(st, buffer.EditResult(buf: r2.buf, row: target_row, col: st.col), "")
 
 # Ctrl+A : Selects the entire buffer.
 task handle_select_all(st: EditorState) -> EditorState:
