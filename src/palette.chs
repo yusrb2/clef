@@ -159,12 +159,27 @@ task pal_repeat(ch: TEXT, n: NUMBER) -> TEXT:
         rem -= 1
     return out
 
+# Counts UTF-8 codepoints (skipping continuation bytes 0x80..0xBF) so box borders align.
+task pal_display_len(s: TEXT) -> NUMBER:
+    imm n = pal_len(s)
+    imm sl = s[0..]
+    mut cols: NUMBER = 0
+    mut i: NUMBER = 0
+    while i < n:
+        imm b = byte_at(sl, i)
+        if b < 128 or b >= 192:
+            cols += 1
+        i += 1
+    return cols
+
 # Renders one framed interior row inside the floating modal card.
 task format_modal_row(raw: TEXT, inner_w: NUMBER, col0: NUMBER, row_num: NUMBER, is_sel: FLAG, is_dim: FLAG) -> TEXT:
     mut body: TEXT = raw
-    if pal_len(body) > inner_w:
+    if pal_display_len(body) > inner_w:
         body = pal_slice(body, 0, inner_w)
-    imm pad = inner_w - pal_len(body)
+    mut pad: NUMBER = inner_w - pal_display_len(body)
+    if pad < 0:
+        pad = 0
     imm sp = pal_spaces(pad)
     if is_sel:
         return f"\x1b[{row_num};{col0}H\x1b[38;5;73m│\x1b[0m\x1b[48;5;24;1;38;5;255m{body}{sp}\x1b[0m\x1b[38;5;73m│\x1b[0m"
@@ -201,8 +216,14 @@ pub task render_palette_overlay(
     imm rule = pal_repeat("─", inner_w)
     imm label: TEXT = if mode == PaletteMode.Commands then " > " else " File: "
     imm hdr_txt: TEXT = f"{label}{query}"
+    mut hdr_body: TEXT = hdr_txt
+    if pal_display_len(hdr_body) > inner_w:
+        hdr_body = pal_slice(hdr_body, 0, inner_w)
+    mut hdr_pad: NUMBER = inner_w - pal_display_len(hdr_body)
+    if hdr_pad < 0:
+        hdr_pad = 0
     mut out: TEXT = f"\x1b[2;{col0}H\x1b[38;5;73m╭{rule}╮\x1b[0m"
-    out = f"{out}\x1b[3;{col0}H\x1b[38;5;73m│\x1b[0m\x1b[48;5;236;1;38;5;255m{pal_slice(hdr_txt, 0, inner_w)}{pal_spaces(inner_w - pal_len(pal_slice(hdr_txt, 0, inner_w)))}\x1b[0m\x1b[38;5;73m│\x1b[0m"
+    out = f"{out}\x1b[3;{col0}H\x1b[38;5;73m│\x1b[0m\x1b[48;5;236;1;38;5;255m{hdr_body}{pal_spaces(hdr_pad)}\x1b[0m\x1b[38;5;73m│\x1b[0m"
     out = f"{out}\x1b[4;{col0}H\x1b[38;5;73m├\x1b[38;5;238m{rule}\x1b[38;5;73m┤\x1b[0m"
     imm total = count of matches
     imm win_size: NUMBER = 12

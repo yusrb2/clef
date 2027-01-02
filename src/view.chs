@@ -105,7 +105,7 @@ task default_ide(buf: buffer.TextBuffer) -> IdeState:
     return IdeState(
         symbols: idx,
         jumps: ixmod.jump_empty(),
-        explorer: exmod.explorer_empty(),
+        explorer: exmod.ExplorerState(open: true, selected: 0, entries: exmod.explorer_scan()),
         runner: rnmod.runner_empty(),
         outline_lines: empty_ol,
         comp_items: empty_cp,
@@ -617,11 +617,11 @@ task render_help_overlay(cols: NUMBER, sel: NUMBER) -> TEXT:
     add "Ctrl+Z/Y Undo / Redo       Ctrl+A   Select All" to lines
     add "Ctrl+L   Select Line       Ctrl+K   Delete Line" to lines
     add "Alt+↑/↓  Move Line         Ctrl+/   Toggle Comment" to lines
-    add "Ctrl+C/X/V Copy/Cut/Paste  Ctrl+Del Delete Next Word" to lines
+    add "Ctrl+C/X/V Copy/Cut/Paste  Ctrl+Del Del Next Word" to lines
     add "Ctrl+F   Find  Ctrl+H Replace  Ctrl+G Go to line" to lines
-    add "F12/Alt+. Def   S-F12 Refs   F2 Rename   Alt+K Info" to lines
-    add "Ctrl+B   Check  F8/S-F8 Err  F5 Run  F6 Test  Ctrl+` Log" to lines
-    return pal.render_palette_overlay(pal.PaletteMode.Commands, "clef v1.0.0 — Keybindings & Commands", lines, sel, cols)
+    add "F12/Alt+. Def   S-F12 Refs  F2 Rename   Alt+K Info" to lines
+    add "Ctrl+B   Check  F8/S-F8 Err F5 Run  F6 Test  Alt+` Log" to lines
+    return pal.render_palette_overlay(pal.PaletteMode.Commands, "clef v1.0.0 - Keybindings & Commands", lines, sel, cols)
 
 # Exact integer floor(x / 2) so ANSI cursor coordinates never emit ".5".
 task int_half_floor(x: NUMBER) -> NUMBER:
@@ -640,14 +640,14 @@ task render_welcome_banner(st: EditorState, total: NUMBER, first_line: TEXT, vro
     imm avail_w: NUMBER = st.cols - sidebar_w
     if vrows < 20 or avail_w < 56:
         imm cr: NUMBER = int_half_floor(vrows) - 2
-        imm cc: NUMBER = sidebar_w + buffer.clamp_num(int_half_floor(avail_w - 36), 2, avail_w)
+        imm cc: NUMBER = buffer.clamp_num(int_half_floor(avail_w - 36), 2, avail_w)
         imm s1: TEXT = f"\x1b[{cr};{cc}H\x1b[1;38;5;73mclef\x1b[0m \x1b[38;5;242mv1.0.0 · micro-IDE for chant\x1b[0m"
         imm s2: TEXT = f"\x1b[{cr + 2};{cc}H\x1b[38;5;73mCtrl+P\x1b[0m \x1b[38;5;250mOpen\x1b[0m   \x1b[38;5;73mAlt+P\x1b[0m \x1b[38;5;250mCmds\x1b[0m   \x1b[38;5;73mF1\x1b[0m \x1b[38;5;250mHelp\x1b[0m"
         imm s3: TEXT = f"\x1b[{cr + 4};{cc}H\x1b[2mstart typing to begin...\x1b[0m"
         return f"{s1}{s2}{s3}"
     imm box_w: NUMBER = 52
     imm r0: NUMBER = buffer.clamp_num(int_half_floor(vrows - 18), 2, vrows)
-    imm c0: NUMBER = sidebar_w + buffer.clamp_num(int_half_floor(avail_w - box_w), 2, avail_w)
+    imm c0: NUMBER = buffer.clamp_num(int_half_floor(avail_w - box_w), 2, avail_w)
     imm top: TEXT = f"\x1b[{r0};{c0}H\x1b[38;5;238m╭──────────────────────────────────────────────────╮\x1b[0m"
     imm l1: TEXT = f"\x1b[{r0 + 1};{c0}H\x1b[38;5;238m│\x1b[0m         \x1b[1;38;5;73m██████╗██╗     ███████╗███████╗\x1b[0m          \x1b[38;5;238m│\x1b[0m"
     imm l2: TEXT = f"\x1b[{r0 + 2};{c0}H\x1b[38;5;238m│\x1b[0m        \x1b[1;38;5;73m██╔════╝██║     ██╔════╝██╔════╝\x1b[0m          \x1b[38;5;238m│\x1b[0m"
@@ -705,12 +705,21 @@ pub task render_frame(st: EditorState) -> TEXT:
 
     imm show_tabs = tabs.tabs_visible(st.tabbar)
     imm cur_line = buffer.buffer_list_line_at(lines, st.row)
-    imm show_welcome = b.path == "" and not b.dirty and total <= 1 and cur_line == "" and vrows >= 8 and st.cols >= 44 and not show_sidebar and not show_tabs
+    mut sb_overlay: TEXT = ""
+    if show_sidebar:
+        imm sb_col = st.cols - sb_w
+        mut sy: NUMBER = 0
+        while sy < vrows:
+            imm ex_row = exmod.explorer_render_row(ex, sy, sb_w)
+            imm screen_r: NUMBER = (if show_tabs then 2 else 1) + sy
+            sb_overlay = f"{sb_overlay}\x1b[{screen_r};{sb_col}H{ex_row}"
+            sy += 1
+    imm show_welcome = b.path == "" and not b.dirty and total <= 1 and cur_line == "" and vrows >= 8 and st.cols >= 44 and not show_tabs
     if show_welcome:
         imm welcome = render_welcome_banner(st, total, cur_line, vrows, sidebar_w)
         imm overlay = render_active_palette(st)
         imm bar = render_status_bar(st, cur_line)
-        return f"\x1b[?2026h\x1b[?25l\x1b[2J\x1b[H{welcome}{overlay}\x1b[{st.rows};1H{bar}\x1b[K\x1b[?2026l"
+        return f"\x1b[?2026h\x1b[?25l\x1b[2J\x1b[H{welcome}{sb_overlay}{overlay}\x1b[{st.rows};1H{bar}\x1b[K\x1b[?2026l"
 
     imm tab_hdr: TEXT = if show_tabs then render_synced_tabline(st, b) else ""
     imm top_offset: NUMBER = if show_tabs then 2 else 1
@@ -722,16 +731,6 @@ pub task render_frame(st: EditorState) -> TEXT:
         imm row_txt = format_viewport_row(st, lines, file_row, total, digits, vcols, use_hl, o.show_gutter, has_qf)
         frame = f"{frame}{row_txt}"
         y += 1
-
-    mut sb_overlay: TEXT = ""
-    if show_sidebar:
-        imm sb_col = st.cols - sb_w
-        mut sy: NUMBER = 0
-        while sy < vrows:
-            imm ex_row = exmod.explorer_render_row(ex, sy, sb_w)
-            imm screen_r = top_offset + sy
-            sb_overlay = f"{sb_overlay}\x1b[{screen_r};{sb_col}H{ex_row}"
-            sy += 1
 
     imm qf_txt = qfmod.render_quickfix_panel(e.qf, st.cols)
     imm rn_txt = rnmod.render_runner_drawer(d.runner, st.cols)
@@ -2058,10 +2057,6 @@ task handle_normal_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
     imm qf = e.qf
     if qf.open:
         return handle_quickfix_key(st, ev)
-    imm d = st.ide
-    imm ex = d.explorer
-    if ex.open and exmod.explorer_fits_terminal(st.cols):
-        return handle_explorer_key(st, ev)
     return handle_normal_key_inner(st, ev)
 
 # Interactive sidebar navigation (Up/Down select, Enter open, R refresh, Tab/Esc return to editor).
