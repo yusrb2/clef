@@ -218,7 +218,7 @@ pub task explorer_render_row_titled(ex: ExplorerState, row_idx: NUMBER, w: NUMBE
     if not ex.open:
         return ""
     if ex_eq(row_idx, 0):
-        imm hdr_raw: TEXT = if title == "" then "  EXPLORER" else f"  {title}"
+        imm hdr_raw: TEXT = if title == "" then " ◇ EXPLORER" else f" ◇ {title}"
         imm hdr = ex_truncate_cols(hdr_raw, w)
         imm sp = ex_spaces(w - ex_display_len(hdr))
         return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;236;1;38;5;73m{hdr}{sp}\x1b[0m"

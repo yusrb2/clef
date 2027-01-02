@@ -350,15 +350,20 @@ task render_status_bar(st: EditorState, cur_line: TEXT) -> TEXT:
         PromptMode.OpenFolder -> left = f" Open folder: {st.prompt_input}"
         PromptMode.Help -> left = " clef Help — Press Esc, Enter, or F1 to close"
         PromptMode.None -> left = f" {file_label}{crumb}{dirty_mark}{ro_mark}  |  {status_or_sig(st, cur_line)}"
-    imm avail = st.cols - buffer.text_len(right)
+    imm is_chs = syntax.is_chs_file(b.path) or b.path == ""
+    imm badge_txt: TEXT = if is_chs then " clef · chs " else " clef "
+    imm badge_len: NUMBER = if is_chs then 12 else 6
+    imm badge: TEXT = if st.prompt_mode == PromptMode.None then f"\x1b[48;5;73;38;5;234;1m{badge_txt}\x1b[0m\x1b[48;5;236;38;5;252m" else ""
+    imm badge_w: NUMBER = if st.prompt_mode == PromptMode.None then badge_len else 0
+    imm avail = st.cols - buffer.text_len(right) - badge_w
     mut ltrim: TEXT = left
     if avail > 0 and buffer.text_len(ltrim) > avail:
         ltrim = buffer.text_slice(ltrim, 0, avail)
-    mut gap: NUMBER = st.cols - buffer.text_len(ltrim) - buffer.text_len(right)
+    mut gap: NUMBER = st.cols - buffer.text_len(ltrim) - buffer.text_len(right) - badge_w
     if gap < 0:
         gap = 0
     imm filler = make_spaces(gap)
-    return f"\x1b[48;5;236;38;5;252m{ltrim}{filler}\x1b[38;5;73m{right}\x1b[0m"
+    return f"{badge}\x1b[48;5;236;38;5;252m{ltrim}{filler}\x1b[38;5;73m{right}\x1b[0m"
 
 # Shows live function signature help, status message, or a compact contextual hint.
 task status_or_sig(st: EditorState, cur_line: TEXT) -> TEXT:
@@ -715,28 +720,28 @@ task render_welcome_banner(st: EditorState, total: NUMBER, first_line: TEXT, vro
         imm s2: TEXT = f"\x1b[{cr + 2};{cc}H\x1b[38;5;73mCtrl+P\x1b[0m \x1b[38;5;250mOpen\x1b[0m   \x1b[38;5;73mAlt+P\x1b[0m \x1b[38;5;250mCmds\x1b[0m   \x1b[38;5;73mF1\x1b[0m \x1b[38;5;250mHelp\x1b[0m"
         imm s3: TEXT = f"\x1b[{cr + 4};{cc}H\x1b[2mstart typing to begin...\x1b[0m"
         return f"{s1}{s2}{s3}"
-    imm box_w: NUMBER = 52
-    imm r0: NUMBER = buffer.clamp_num(int_half_floor(vrows - 18), 2, vrows)
+    imm box_w: NUMBER = 58
+    imm r0: NUMBER = buffer.clamp_num(int_half_floor(vrows - 17), 2, vrows)
     imm c0: NUMBER = buffer.clamp_num(int_half_floor(avail_w - box_w), 2, avail_w)
-    imm top: TEXT = f"\x1b[{r0};{c0}H\x1b[38;5;238m╭──────────────────────────────────────────────────╮\x1b[0m"
-    imm l1: TEXT = f"\x1b[{r0 + 1};{c0}H\x1b[38;5;238m│\x1b[0m         \x1b[1;38;5;73m██████╗██╗     ███████╗███████╗\x1b[0m          \x1b[38;5;238m│\x1b[0m"
-    imm l2: TEXT = f"\x1b[{r0 + 2};{c0}H\x1b[38;5;238m│\x1b[0m        \x1b[1;38;5;73m██╔════╝██║     ██╔════╝██╔════╝\x1b[0m          \x1b[38;5;238m│\x1b[0m"
-    imm l3: TEXT = f"\x1b[{r0 + 3};{c0}H\x1b[38;5;238m│\x1b[0m        \x1b[1;38;5;73m██║     ██║     █████╗  █████╗  \x1b[0m          \x1b[38;5;238m│\x1b[0m"
-    imm l4: TEXT = f"\x1b[{r0 + 4};{c0}H\x1b[38;5;238m│\x1b[0m        \x1b[1;38;5;73m██║     ██║     ██╔══╝  ██╔══╝  \x1b[0m          \x1b[38;5;238m│\x1b[0m"
-    imm l5: TEXT = f"\x1b[{r0 + 5};{c0}H\x1b[38;5;238m│\x1b[0m        \x1b[1;38;5;73m╚██████╗███████╗███████╗██║     \x1b[0m          \x1b[38;5;238m│\x1b[0m"
-    imm l6: TEXT = f"\x1b[{r0 + 6};{c0}H\x1b[38;5;238m│\x1b[0m         \x1b[1;38;5;73m╚═════╝╚══════╝╚══════╝╚═╝     \x1b[0m          \x1b[38;5;238m│\x1b[0m"
-    imm l7: TEXT = f"\x1b[{r0 + 7};{c0}H\x1b[38;5;238m│                                                  │\x1b[0m"
-    imm l8: TEXT = f"\x1b[{r0 + 8};{c0}H\x1b[38;5;238m│\x1b[0m     \x1b[38;5;245mv1.0.0  ·  zero-dep micro-IDE for chant\x1b[0m      \x1b[38;5;238m│\x1b[0m"
-    imm l9: TEXT = f"\x1b[{r0 + 9};{c0}H\x1b[38;5;238m│  ──────────────────────────────────────────────  │\x1b[0m"
-    imm l10: TEXT = f"\x1b[{r0 + 10};{c0}H\x1b[38;5;238m│\x1b[0m         \x1b[38;5;73mCtrl+P\x1b[0m   \x1b[38;5;252mQuick Open file\x1b[0m                 \x1b[38;5;238m│\x1b[0m"
-    imm l11: TEXT = f"\x1b[{r0 + 11};{c0}H\x1b[38;5;238m│\x1b[0m         \x1b[38;5;73mAlt+P\x1b[0m    \x1b[38;5;252mCommand Palette\x1b[0m                 \x1b[38;5;238m│\x1b[0m"
-    imm l12: TEXT = f"\x1b[{r0 + 12};{c0}H\x1b[38;5;238m│\x1b[0m         \x1b[38;5;73mCtrl+E\x1b[0m   \x1b[38;5;252mProject Explorer\x1b[0m                \x1b[38;5;238m│\x1b[0m"
-    imm l13: TEXT = f"\x1b[{r0 + 13};{c0}H\x1b[38;5;238m│\x1b[0m         \x1b[38;5;73mF1\x1b[0m       \x1b[38;5;252mKeybindings & Help\x1b[0m              \x1b[38;5;238m│\x1b[0m"
-    imm l14: TEXT = f"\x1b[{r0 + 14};{c0}H\x1b[38;5;238m│\x1b[0m         \x1b[38;5;73mCtrl+Q\x1b[0m   \x1b[38;5;252mQuit\x1b[0m                            \x1b[38;5;238m│\x1b[0m"
-    imm l15: TEXT = f"\x1b[{r0 + 15};{c0}H\x1b[38;5;238m│                                                  │\x1b[0m"
-    imm l16: TEXT = f"\x1b[{r0 + 16};{c0}H\x1b[38;5;238m│\x1b[0m             \x1b[2;38;5;244mstart typing to begin...\x1b[0m             \x1b[38;5;238m│\x1b[0m"
-    imm bot: TEXT = f"\x1b[{r0 + 17};{c0}H\x1b[38;5;238m╰──────────────────────────────────────────────────╯\x1b[0m"
-    return f"{top}{l1}{l2}{l3}{l4}{l5}{l6}{l7}{l8}{l9}{l10}{l11}{l12}{l13}{l14}{l15}{l16}{bot}"
+    imm top: TEXT = f"\x1b[{r0};{c0}H\x1b[38;5;238m╭────────────────────────────────────────────────────────╮\x1b[0m"
+    imm l0: TEXT = f"\x1b[{r0 + 1};{c0}H\x1b[38;5;238m│                                                        │\x1b[0m"
+    imm l1: TEXT = f"\x1b[{r0 + 2};{c0}H\x1b[38;5;238m│\x1b[0m   \x1b[1;38;5;73m██████╗██╗     ███████╗███████╗\x1b[0m    \x1b[38;5;73m╭─────────────╮\x1b[0m   \x1b[38;5;238m│\x1b[0m"
+    imm l2: TEXT = f"\x1b[{r0 + 3};{c0}H\x1b[38;5;238m│\x1b[0m  \x1b[1;38;5;73m██╔════╝██║     ██╔════╝██╔════╝\x1b[0m    \x1b[38;5;73m│\x1b[0m  \x1b[1;38;5;255m◇  .chs\x1b[0m    \x1b[38;5;73m│\x1b[0m   \x1b[38;5;238m│\x1b[0m"
+    imm l3: TEXT = f"\x1b[{r0 + 4};{c0}H\x1b[38;5;238m│\x1b[0m  \x1b[1;38;5;73m██║     ██║     █████╗  █████╗  \x1b[0m    \x1b[38;5;73m│\x1b[0m  \x1b[38;5;250mchant IDE\x1b[0m  \x1b[38;5;73m│\x1b[0m   \x1b[38;5;238m│\x1b[0m"
+    imm l4: TEXT = f"\x1b[{r0 + 5};{c0}H\x1b[38;5;238m│\x1b[0m  \x1b[1;38;5;73m██║     ██║     ██╔══╝  ██╔══╝  \x1b[0m    \x1b[38;5;73m│\x1b[0m  \x1b[38;5;244mzero-GC\x1b[0m    \x1b[38;5;73m│\x1b[0m   \x1b[38;5;238m│\x1b[0m"
+    imm l5: TEXT = f"\x1b[{r0 + 6};{c0}H\x1b[38;5;238m│\x1b[0m  \x1b[1;38;5;73m╚██████╗███████╗███████╗██║     \x1b[0m    \x1b[38;5;73m╰─────────────╯\x1b[0m   \x1b[38;5;238m│\x1b[0m"
+    imm l6: TEXT = f"\x1b[{r0 + 7};{c0}H\x1b[38;5;238m│\x1b[0m   \x1b[1;38;5;73m╚═════╝╚══════╝╚══════╝╚═╝\x1b[0m                           \x1b[38;5;238m│\x1b[0m"
+    imm l7: TEXT = f"\x1b[{r0 + 8};{c0}H\x1b[38;5;238m│                                                        │\x1b[0m"
+    imm l8: TEXT = f"\x1b[{r0 + 9};{c0}H\x1b[38;5;238m│  ────────────────────────────────────────────────────  │\x1b[0m"
+    imm l9: TEXT = f"\x1b[{r0 + 10};{c0}H\x1b[38;5;238m│\x1b[0m   \x1b[1;38;5;244mWORKFLOW                      CHANT .CHS\x1b[0m             \x1b[38;5;238m│\x1b[0m"
+    imm l10: TEXT = f"\x1b[{r0 + 11};{c0}H\x1b[38;5;238m│\x1b[0m   \x1b[38;5;73mCtrl+P\x1b[0m   \x1b[38;5;252mQuick Open\x1b[0m           \x1b[38;5;73mCtrl+B\x1b[0m   \x1b[38;5;252mchant check\x1b[0m   \x1b[38;5;238m│\x1b[0m"
+    imm l11: TEXT = f"\x1b[{r0 + 12};{c0}H\x1b[38;5;238m│\x1b[0m   \x1b[38;5;73mAlt+P\x1b[0m    \x1b[38;5;252mCommand Palette\x1b[0m      \x1b[38;5;73mF12\x1b[0m      \x1b[38;5;252mGo to Def\x1b[0m     \x1b[38;5;238m│\x1b[0m"
+    imm l12: TEXT = f"\x1b[{r0 + 13};{c0}H\x1b[38;5;238m│\x1b[0m   \x1b[38;5;73mCtrl+E\x1b[0m   \x1b[38;5;252mProject Explorer\x1b[0m     \x1b[38;5;73mF2\x1b[0m       \x1b[38;5;252mRename Sym\x1b[0m    \x1b[38;5;238m│\x1b[0m"
+    imm l13: TEXT = f"\x1b[{r0 + 14};{c0}H\x1b[38;5;238m│\x1b[0m   \x1b[38;5;73mCtrl+S\x1b[0m   \x1b[38;5;252mAtomic Save\x1b[0m          \x1b[38;5;73mF5 / F6\x1b[0m  \x1b[38;5;252mRun / Test\x1b[0m    \x1b[38;5;238m│\x1b[0m"
+    imm l14: TEXT = f"\x1b[{r0 + 15};{c0}H\x1b[38;5;238m│  ────────────────────────────────────────────────────  │\x1b[0m"
+    imm l15: TEXT = f"\x1b[{r0 + 16};{c0}H\x1b[38;5;238m│\x1b[0m   \x1b[38;5;73mF1\x1b[0m \x1b[38;5;245mHelp\x1b[0m  ·  \x1b[38;5;73mCtrl+Q\x1b[0m \x1b[38;5;245mQuit\x1b[0m     \x1b[2;38;5;244mstart typing to begin...\x1b[0m \x1b[38;5;238m│\x1b[0m"
+    imm bot: TEXT = f"\x1b[{r0 + 17};{c0}H\x1b[38;5;238m╰────────────────────────────────────────────────────────╯\x1b[0m"
+    return f"{top}{l0}{l1}{l2}{l3}{l4}{l5}{l6}{l7}{l8}{l9}{l10}{l11}{l12}{l13}{l14}{l15}{bot}"
 
 # Renders the floating command palette, outline, help, or autocomplete popup overlay.
 task render_active_palette(st: EditorState) -> TEXT:
