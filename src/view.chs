@@ -705,8 +705,8 @@ task render_help_overlay(cols: NUMBER, sel: NUMBER) -> TEXT:
     add "Ctrl+Z/Y Undo / Redo       Ctrl+A   Select All" to lines
     add "Ctrl+L   Select Line       Ctrl+K   Delete Line" to lines
     add "Alt+↑/↓  Move Line         Ctrl+/   Toggle Comment" to lines
-    add "Ctrl+C/X/V Copy/Cut/Paste  Ctrl+Del Del Next Word" to lines
-    add "Ctrl+F   Find  Ctrl+H Replace  Ctrl+G Go to line" to lines
+    add "Ctrl+C/X/V Copy/Cut/Paste  Ctrl+BS/Del Del Word" to lines
+    add "Ctrl+F   Find  Ctrl+R Replace  Ctrl+G Go to line" to lines
     add "F12/Alt+. Def   S-F12 Refs  F2 Rename   Alt+K Info" to lines
     add "Ctrl+B   Check  F8/S-F8 Err F5 Run  F6 Test  Alt+` Log" to lines
     return pal.render_palette_overlay(pal.PaletteMode.Commands, "clef v1.1.0 - Keybindings & Commands", lines, sel, cols)
