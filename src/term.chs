@@ -217,6 +217,19 @@ task parse_ss3_seq() -> KeyEvent:
         81 -> return KeyEvent(kind: KeyKind.RenameSym, code: 0, ch: "")
         _ -> return KeyEvent(kind: KeyKind.Esc, code: 27, ch: "")
 
+# Drains remaining bytes of an unrecognized CSI sequence up to a final byte (0x40..=0x7E).
+# Prevents stray digits, ';', or '~' from leaking into the text buffer.
+task drain_csi_tail(first_byte: NUMBER) -> KeyEvent:
+    if first_byte < 0 or (first_byte >= 64 and first_byte <= 126):
+        return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+    mut steps: NUMBER = 0
+    while steps < 24:
+        imm b = read_raw_byte_seq(steps + 10)
+        if b < 0 or (b >= 64 and b <= 126):
+            return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+        steps += 1
+    return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+
 # Parses a CSI sequence after consuming ESC '['.
 task parse_csi_seq() -> KeyEvent:
     imm b2 = read_raw_byte()
@@ -238,7 +251,7 @@ task parse_csi_seq() -> KeyEvent:
         55 -> return parse_tilde_key(KeyKind.Home)
         56 -> return parse_tilde_key(KeyKind.End)
         60 -> return parse_sgr_mouse()
-        _ -> return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+        _ -> return drain_csi_tail(b2)
 
 # Parses SGR 1006 mouse sequences: ESC '[' '<' btn ';' col ';' row ('M'|'m').
 task parse_sgr_mouse() -> KeyEvent:
@@ -304,7 +317,7 @@ task parse_csi_1() -> KeyEvent:
             return KeyEvent(kind: KeyKind.ShiftWordLeft, code: 0, ch: "")
         if m == 54 and dir == 67:
             return KeyEvent(kind: KeyKind.ShiftWordRight, code: 0, ch: "")
-    return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+    return drain_csi_tail(b3)
 
 # Parses CSI '3~' (Delete) or '3;5~' (Ctrl+Delete -> delete next word).
 task parse_csi_3() -> KeyEvent:
@@ -316,14 +329,15 @@ task parse_csi_3() -> KeyEvent:
         imm tail = read_raw_byte_seq(2)
         if m == 53 and tail == 126:
             return KeyEvent(kind: KeyKind.DeleteWordNext, code: 0, ch: "")
-    return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+        return drain_csi_tail(tail)
+    return drain_csi_tail(b3)
 
 # Parses CSI '24~' (F12 -> Go-to-Definition) or '24;2~' (Shift+F12 -> Find References).
 task parse_csi_2() -> KeyEvent:
     imm b3 = read_raw_byte()
     if b3 == 52:
         return parse_f_key_mod(KeyKind.GotoDef, KeyKind.FindRefs)
-    return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+    return drain_csi_tail(b3)
 
 # Parses trailing '~' or ';2~' for function keys supporting Shift modifier.
 task parse_f_key_mod(plain_kind: KeyKind, shift_kind: KeyKind) -> KeyEvent:
@@ -335,7 +349,8 @@ task parse_f_key_mod(plain_kind: KeyKind, shift_kind: KeyKind) -> KeyEvent:
         imm tail = read_raw_byte_seq(2)
         if m == 50 and tail == 126:
             return KeyEvent(kind: shift_kind, code: 0, ch: "")
-    return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+        return drain_csi_tail(tail)
+    return drain_csi_tail(b)
 
 task parse_shift_arrow(dir: NUMBER) -> KeyEvent:
     match dir:
@@ -355,14 +370,15 @@ task parse_csi_5_or_6(plain_kind: KeyKind, ctrl_kind: KeyKind) -> KeyEvent:
         imm tail = read_raw_byte_seq(2)
         if m == 53 and tail == 126:
             return KeyEvent(kind: ctrl_kind, code: 0, ch: "")
-    return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+        return drain_csi_tail(tail)
+    return drain_csi_tail(b3)
 
 # Consumes trailing '~' for VT/xterm extended navigation keys.
 task parse_tilde_key(kind: KeyKind) -> KeyEvent:
     imm tail = read_raw_byte()
     match tail:
         126 -> return KeyEvent(kind: kind, code: 0, ch: "")
-        _ -> return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
+        _ -> return drain_csi_tail(tail)
 
 # Reads the next keyboard or resize event from the terminal.
 pub task term_read_key() -> KeyEvent:

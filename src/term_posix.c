@@ -377,8 +377,17 @@ int64_t clef_term_read_byte(void) {
     pfd.events = POLLIN;
     pfd.revents = 0;
     int pr = poll(&pfd, 1, 20);
-    if (pr <= 0) {
-        return -1; /* timeout or EINTR */
+    if (pr < 0) {
+        if (errno == EINTR) {
+            return -1;
+        }
+        return -2;
+    }
+    if (pr == 0) {
+        return -1; /* timeout */
+    }
+    if (pfd.revents & (POLLERR | POLLNVAL)) {
+        return -2;
     }
     unsigned char ch = 0;
     ssize_t n = read(STDIN_FILENO, &ch, 1);
@@ -386,7 +395,7 @@ int64_t clef_term_read_byte(void) {
         return (int64_t)ch;
     }
     if (n == 0) {
-        return -1;
+        return (pfd.revents & POLLHUP) ? -2 : -1;
     }
     if (errno == EAGAIN || errno == EINTR) {
         return -1;
