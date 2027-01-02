@@ -624,6 +624,15 @@ task render_help_overlay(cols: NUMBER) -> TEXT:
     add "Ctrl+B   Check  F8/S-F8 Err  F5 Run  F6 Test  Ctrl+` Log" to lines
     return pal.render_palette_overlay(pal.PaletteMode.Commands, "clef v1.0.0 — Keybindings & Commands", lines, 0, cols)
 
+# Exact integer floor(x / 2) so ANSI cursor coordinates never emit ".5".
+task int_half_floor(x: NUMBER) -> NUMBER:
+    mut rem: NUMBER = x
+    mut acc: NUMBER = 0
+    while rem >= 2:
+        rem -= 2
+        acc += 1
+    return acc
+
 # Renders a centered, editorial welcome screen on an empty untitled buffer.
 task render_welcome_banner(st: EditorState, total: NUMBER, first_line: TEXT, vrows: NUMBER, sidebar_w: NUMBER) -> TEXT:
     imm b = st.buf
@@ -631,15 +640,15 @@ task render_welcome_banner(st: EditorState, total: NUMBER, first_line: TEXT, vro
         return ""
     imm avail_w: NUMBER = st.cols - sidebar_w
     if vrows < 20 or avail_w < 56:
-        imm cr: NUMBER = (vrows / 2) - 2
-        imm cc: NUMBER = sidebar_w + buffer.clamp_num((avail_w - 36) / 2, 2, avail_w)
+        imm cr: NUMBER = int_half_floor(vrows) - 2
+        imm cc: NUMBER = sidebar_w + buffer.clamp_num(int_half_floor(avail_w - 36), 2, avail_w)
         imm s1: TEXT = f"\x1b[{cr};{cc}H\x1b[1;38;5;73mclef\x1b[0m \x1b[38;5;242mv1.0.0 · micro-IDE for chant\x1b[0m"
         imm s2: TEXT = f"\x1b[{cr + 2};{cc}H\x1b[38;5;73mCtrl+P\x1b[0m \x1b[38;5;250mOpen\x1b[0m   \x1b[38;5;73mAlt+P\x1b[0m \x1b[38;5;250mCmds\x1b[0m   \x1b[38;5;73mF1\x1b[0m \x1b[38;5;250mHelp\x1b[0m"
         imm s3: TEXT = f"\x1b[{cr + 4};{cc}H\x1b[2mstart typing to begin...\x1b[0m"
         return f"{s1}{s2}{s3}"
     imm box_w: NUMBER = 52
-    imm r0: NUMBER = buffer.clamp_num((vrows - 18) / 2, 2, vrows)
-    imm c0: NUMBER = sidebar_w + buffer.clamp_num((avail_w - box_w) / 2, 2, avail_w)
+    imm r0: NUMBER = buffer.clamp_num(int_half_floor(vrows - 18), 2, vrows)
+    imm c0: NUMBER = sidebar_w + buffer.clamp_num(int_half_floor(avail_w - box_w), 2, avail_w)
     imm top: TEXT = f"\x1b[{r0};{c0}H\x1b[38;5;238m╭──────────────────────────────────────────────────╮\x1b[0m"
     imm l1: TEXT = f"\x1b[{r0 + 1};{c0}H\x1b[38;5;238m│\x1b[0m         \x1b[1;38;5;73m██████╗██╗     ███████╗███████╗\x1b[0m          \x1b[38;5;238m│\x1b[0m"
     imm l2: TEXT = f"\x1b[{r0 + 2};{c0}H\x1b[38;5;238m│\x1b[0m        \x1b[1;38;5;73m██╔════╝██║     ██╔════╝██╔════╝\x1b[0m          \x1b[38;5;238m│\x1b[0m"
@@ -1379,6 +1388,7 @@ task submit_palette_cmd(st: EditorState) -> EditorState:
         "Format Document" -> return handle_format_doc(st)
         "Open Config" -> return open_config_cmd(st)
         "Open Folder..." -> return enter_prompt(st, PromptMode.OpenFolder, ".")
+        "Toggle Explorer (Ctrl+E)" -> return toggle_explorer(cancel_prompt(st))
         "New File (Ctrl+N)" -> return handle_new_file(st)
         "Help / Keybindings" -> return open_help_cmd(st)
         _ -> return cancel_prompt(st)

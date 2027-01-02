@@ -13,7 +13,7 @@ test "fuzzy_match performs case-insensitive subsequence matching":
 
 test "palette_commands includes required core commands":
     imm cmds = pal.palette_commands()
-    assert_eq(count of cmds, 10)
+    assert_eq(count of cmds, 11)
     assert_eq(pal.palette_item_at(cmds, 0), "Toggle Line Numbers")
     assert_eq(pal.palette_item_at(cmds, 1), "Reload File")
     assert_eq(pal.palette_item_at(cmds, 2), "Switch Line Ending LF/CRLF")

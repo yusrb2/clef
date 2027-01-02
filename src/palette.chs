@@ -64,6 +64,7 @@ pub task palette_commands() -> LIST<TEXT>:
     add "Format Document" to cmds
     add "Open Config" to cmds
     add "Open Folder..." to cmds
+    add "Toggle Explorer (Ctrl+E)" to cmds
     add "New File (Ctrl+N)" to cmds
     add "Help / Keybindings" to cmds
     return cmds
@@ -171,6 +172,15 @@ task format_modal_row(raw: TEXT, inner_w: NUMBER, col0: NUMBER, row_num: NUMBER,
         return f"\x1b[{row_num};{col0}H\x1b[38;5;73m│\x1b[0m\x1b[48;5;235;38;5;244m{body}{sp}\x1b[0m\x1b[38;5;73m│\x1b[0m"
     return f"\x1b[{row_num};{col0}H\x1b[38;5;73m│\x1b[0m\x1b[48;5;235;38;5;252m{body}{sp}\x1b[0m\x1b[38;5;73m│\x1b[0m"
 
+# Exact integer floor(x / 2) so ANSI cursor coordinates never contain ".5".
+task pal_half_floor(x: NUMBER) -> NUMBER:
+    mut rem: NUMBER = x
+    mut acc: NUMBER = 0
+    while rem >= 2:
+        rem -= 2
+        acc += 1
+    return acc
+
 # Renders a sleek centered floating modal card (used by Palette, Quick Open, Outline, Complete, Help).
 pub task render_palette_overlay(
     mode: PaletteMode,
@@ -185,7 +195,7 @@ pub task render_palette_overlay(
     if box_w < 24:
         box_w = 24
     imm inner_w: NUMBER = box_w - 2
-    mut col0: NUMBER = ((max_cols - box_w) / 2) + 1
+    mut col0: NUMBER = pal_half_floor(max_cols - box_w) + 1
     if col0 < 1:
         col0 = 1
     imm rule = pal_repeat("─", inner_w)
@@ -195,17 +205,26 @@ pub task render_palette_overlay(
     out = f"{out}\x1b[3;{col0}H\x1b[38;5;73m│\x1b[0m\x1b[48;5;236;1;38;5;255m{pal_slice(hdr_txt, 0, inner_w)}{pal_spaces(inner_w - pal_len(pal_slice(hdr_txt, 0, inner_w)))}\x1b[0m\x1b[38;5;73m│\x1b[0m"
     out = f"{out}\x1b[4;{col0}H\x1b[38;5;73m├\x1b[38;5;238m{rule}\x1b[38;5;73m┤\x1b[0m"
     imm total = count of matches
+    imm win_size: NUMBER = 12
     mut shown: NUMBER = total
-    if shown > 10:
-        shown = 10
+    if shown > win_size:
+        shown = win_size
     if shown <= 0:
         imm empty_row = format_modal_row("   (no matches)", inner_w, col0, 5, false, true)
         imm ftr = format_modal_row("   Esc Close", inner_w, col0, 6, false, true)
         return f"{out}{empty_row}{ftr}\x1b[7;{col0}H\x1b[38;5;73m╰{rule}╯\x1b[0m"
+    mut start_idx: NUMBER = 0
+    if selected >= win_size:
+        start_idx = selected - win_size + 1
+    if start_idx + shown > total:
+        start_idx = total - shown
+    if start_idx < 0:
+        start_idx = 0
     mut i: NUMBER = 0
     while i < shown:
-        imm item = palette_item_at(matches, i)
-        imm is_sel = pal_eq(i, selected)
+        imm idx = start_idx + i
+        imm item = palette_item_at(matches, idx)
+        imm is_sel = pal_eq(idx, selected)
         imm prefix: TEXT = if is_sel then " ▸ " else "   "
         imm row = format_modal_row(f"{prefix}{item}", inner_w, col0, 5 + i, is_sel, false)
         out = f"{out}{row}"
@@ -214,5 +233,5 @@ pub task render_palette_overlay(
     imm ftr_r = 6 + shown
     imm bot_r = 7 + shown
     out = f"{out}\x1b[{div_r};{col0}H\x1b[38;5;73m├\x1b[38;5;238m{rule}\x1b[38;5;73m┤\x1b[0m"
-    imm ftr = format_modal_row("  ↑↓ Navigate   Enter Select   Esc Close", inner_w, col0, ftr_r, false, true)
+    imm ftr = format_modal_row(f"  ↑↓ Navigate   Enter Select   Esc Close   ({total} items)", inner_w, col0, ftr_r, false, true)
     return f"{out}{ftr}\x1b[{bot_r};{col0}H\x1b[38;5;73m╰{rule}╯\x1b[0m"
