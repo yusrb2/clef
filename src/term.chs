@@ -47,6 +47,7 @@ pub enum KeyKind:
     FindRefs
     RenameSym
     QuickInfo
+    Help
     NextDiag
     PrevDiag
     JumpBack
@@ -181,6 +182,7 @@ task parse_escape_seq() -> KeyEvent:
         79 -> return parse_ss3_seq()
         44 -> return KeyEvent(kind: KeyKind.JumpBack, code: 44, ch: "")
         46 -> return KeyEvent(kind: KeyKind.GotoDef, code: 46, ch: "")
+        63 -> return KeyEvent(kind: KeyKind.Help, code: 63, ch: "")
         70 -> return KeyEvent(kind: KeyKind.ProjectGrep, code: 70, ch: "")
         96 -> return KeyEvent(kind: KeyKind.ToggleDrawer, code: 96, ch: "")
         98 -> return KeyEvent(kind: KeyKind.PrevTab, code: 0, ch: "")
@@ -196,6 +198,7 @@ task parse_ss3_seq() -> KeyEvent:
     match b2:
         72 -> return KeyEvent(kind: KeyKind.Home, code: 0, ch: "")
         70 -> return KeyEvent(kind: KeyKind.End, code: 0, ch: "")
+        80 -> return KeyEvent(kind: KeyKind.Help, code: 0, ch: "")
         81 -> return KeyEvent(kind: KeyKind.RenameSym, code: 0, ch: "")
         _ -> return KeyEvent(kind: KeyKind.Esc, code: 27, ch: "")
 

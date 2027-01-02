@@ -35,6 +35,7 @@ pub enum PromptMode:
     ReplaceWith
     ReplaceConfirm
     RenameSymbol
+    Help
 
 # Toggleable editor UI flags controlled from the Command Palette or config.
 pub record UiOpts:
@@ -321,14 +322,17 @@ task render_status_bar(st: EditorState, cur_line: TEXT) -> TEXT:
     imm b = st.buf
     imm e = st.ext
     imm d = st.ide
+    imm o = st.opts
     imm file_label: TEXT = if b.path == "" then "[untitled]" else b.path
     imm crumb_name = ixmod.idx_enclosing_symbol(d.symbols, b.path, st.row + 1)
     imm crumb: TEXT = if crumb_name != "" then f" › {crumb_name}" else ""
     imm dirty_mark: TEXT = if b.dirty then " [*]" else ""
     imm ro_mark: TEXT = if e.read_only then " [RO]" else ""
+    imm wrap_tag: TEXT = if o.wrap_lines then "WRAP  " else ""
+    imm eol_tag: TEXT = if o.crlf_mode then "CRLF" else "LF"
     imm ln: NUMBER = st.row + 1
     imm dcol: NUMBER = u8.utf8_display_col(cur_line, st.col) + 1
-    imm right: TEXT = f"Ln {ln}, Col {dcol} "
+    imm right: TEXT = f"{wrap_tag}{o.tab_width}sp  {eol_tag}  Ln {ln}, Col {dcol} "
     mut left: TEXT = ""
     match st.prompt_mode:
         PromptMode.GotoLine -> left = f" Go to line: {st.prompt_input}"
@@ -342,6 +346,7 @@ task render_status_bar(st: EditorState, cur_line: TEXT) -> TEXT:
         PromptMode.ReplaceWith -> left = f" Replace '{st.last_query}' with: {st.prompt_input}"
         PromptMode.ReplaceConfirm -> left = f" '{st.last_query}' -> '{st.prompt_input}' [y:Replace n:Skip a:All Esc:Done]"
         PromptMode.RenameSymbol -> left = f" Rename '{st.last_query}' -> {st.prompt_input}"
+        PromptMode.Help -> left = " clef Help — Press Esc, Enter, or F1 to close"
         PromptMode.None -> left = f" {file_label}{crumb}{dirty_mark}{ro_mark}  |  {status_or_sig(st, cur_line)}"
     imm avail = st.cols - buffer.text_len(right)
     mut ltrim: TEXT = left
@@ -353,7 +358,7 @@ task render_status_bar(st: EditorState, cur_line: TEXT) -> TEXT:
     imm filler = make_spaces(gap)
     return f"\x1b[7m{ltrim}{filler}{right}\x1b[0m"
 
-# Shows live function signature help in the status bar when cursor is inside `fn(|)`.
+# Shows live function signature help, status message, or a compact contextual hint.
 task status_or_sig(st: EditorState, cur_line: TEXT) -> TEXT:
     imm call_name = cpmod.enclosing_call_name(cur_line, st.col)
     if call_name != "":
@@ -361,6 +366,8 @@ task status_or_sig(st: EditorState, cur_line: TEXT) -> TEXT:
         imm hit = ixmod.idx_lookup(d.symbols, call_name)
         if hit.found and hit.sig != "":
             return hit.sig
+    if st.status_msg == "":
+        return "Ctrl+S Save · Ctrl+Q Quit · Ctrl+P Open · Alt+P Cmds · F1 Help"
     return st.status_msg
 
 # Renders a subtle vertical color column marker when `color_column` falls inside the viewport.
@@ -600,8 +607,37 @@ task format_diag_marker(mark: TEXT) -> TEXT:
         return "\x1b[33mW\x1b[0m"
     return " "
 
-# Renders the floating command palette, outline, or autocomplete popup overlay.
+# Renders the Help overlay cheatsheet when `prompt_mode == Help`.
+task render_help_overlay(cols: NUMBER) -> TEXT:
+    mut lines: LIST<TEXT> = []
+    add "Ctrl+S Save    Ctrl+Q Quit     Ctrl+Z/Y Undo/Redo" to lines
+    add "Ctrl+F Find    Ctrl+H Replace  Ctrl+G Go to line" to lines
+    add "Ctrl+P Files   Alt+P Commands  Ctrl+E Explorer" to lines
+    add "Ctrl+O Outline Ctrl+/ Comment  Ctrl+D Next word" to lines
+    add "Ctrl+C/X/V Copy/Cut/Paste      Shift+Arrows Select" to lines
+    add "F12 / Alt+. Def  Shift+F12 Refs  Alt+, Back" to lines
+    add "F2 Rename      Alt+K Info      F8/S-F8 Next/Prev Err" to lines
+    add "Ctrl+B Check   F5 Build/Run    F6 Test   Ctrl+` Log" to lines
+    imm body = pal.render_palette_overlay(pal.PaletteMode.Commands, "clef v1.0.0 Keybindings", lines, 0, cols)
+    return f"\x1b[1;1H{body}"
+
+# Renders a subtle minimal welcome banner on an empty untitled buffer.
+task render_welcome_banner(st: EditorState, total: NUMBER, first_line: TEXT, vrows: NUMBER, sidebar_w: NUMBER) -> TEXT:
+    imm b = st.buf
+    if b.path != "" or total > 1 or first_line != "" or vrows < 8 or st.cols < 44:
+        return ""
+    imm r0: NUMBER = (vrows / 2) - 2
+    imm col: NUMBER = sidebar_w + 6
+    imm t1: TEXT = f"\x1b[{r0};{col}H\x1b[2mclef v1.0.0 — zero-dependency editor for Chant\x1b[0m"
+    imm t2: TEXT = f"\x1b[{r0 + 2};{col}H\x1b[2mCtrl+P  Open file      Alt+P  Commands\x1b[0m"
+    imm t3: TEXT = f"\x1b[{r0 + 3};{col}H\x1b[2mCtrl+E  Explorer       F1     Keybinding help\x1b[0m"
+    imm t4: TEXT = f"\x1b[{r0 + 4};{col}H\x1b[2mStart typing to dismiss...\x1b[0m"
+    return f"{t1}{t2}{t3}{t4}"
+
+# Renders the floating command palette, outline, help, or autocomplete popup overlay.
 task render_active_palette(st: EditorState) -> TEXT:
+    if st.prompt_mode == PromptMode.Help:
+        return render_help_overlay(st.cols)
     if st.prompt_mode == PromptMode.PaletteFiles:
         imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
         imm body = pal.render_palette_overlay(pal.PaletteMode.Files, st.prompt_input, filtered, st.pal_sel, st.cols)
@@ -654,10 +690,11 @@ pub task render_frame(st: EditorState) -> TEXT:
     imm rn_txt = rnmod.render_runner_drawer(d.runner, st.cols)
     imm bar = render_status_bar(st, cur_line)
     imm div = render_split_divider(st, top_offset, vrows)
+    imm welcome = render_welcome_banner(st, total, cur_line, vrows, sidebar_w)
     imm overlay = render_active_palette(st)
     imm cur_r: NUMBER = (st.row - st.row_offset) + top_offset
     imm cur_c: NUMBER = sidebar_w + gw + (st.col - st.col_offset) + 1
-    frame = f"{frame}{qf_txt}{rn_txt}{bar}\x1b[K{div}{overlay}\x1b[{cur_r};{cur_c}H\x1b[?25h\x1b[?2026l"
+    frame = f"{frame}{qf_txt}{rn_txt}{bar}\x1b[K{div}{welcome}{overlay}\x1b[{cur_r};{cur_c}H\x1b[?25h\x1b[?2026l"
     return frame
 
 # Syncs active tab metadata and renders the tabline (only called when >1 tab is open).
@@ -1125,6 +1162,7 @@ task submit_prompt(st: EditorState) -> EditorState:
         PromptMode.ReplaceWith -> return submit_replace_with(st)
         PromptMode.ReplaceConfirm -> return st
         PromptMode.RenameSymbol -> return submit_rename_symbol(st)
+        PromptMode.Help -> return cancel_prompt(st)
         PromptMode.None -> return st
 
 task submit_goto_line(st: EditorState) -> EditorState:
@@ -1253,11 +1291,8 @@ task submit_save_as(st: EditorState) -> EditorState:
         pal_sel: 0,
     )
 
-task submit_palette_file(st: EditorState) -> EditorState:
-    imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
-    imm chosen = pal.palette_item_at(filtered, st.pal_sel)
-    if chosen == "":
-        return cancel_prompt(st)
+# Opens `chosen` in a new tab while preserving the active tab's state.
+task open_path_in_new_tab(st: EditorState, chosen: TEXT) -> EditorState:
     imm b = st.buf
     imm saved_tb = tabs.tabs_store_active(
         st.tabbar,
@@ -1295,6 +1330,13 @@ task submit_palette_file(st: EditorState) -> EditorState:
         pal_sel: 0,
     )
 
+task submit_palette_file(st: EditorState) -> EditorState:
+    imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
+    imm chosen = pal.palette_item_at(filtered, st.pal_sel)
+    if chosen == "":
+        return cancel_prompt(st)
+    return open_path_in_new_tab(st, chosen)
+
 task submit_palette_cmd(st: EditorState) -> EditorState:
     imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
     imm chosen = pal.palette_item_at(filtered, st.pal_sel)
@@ -1305,7 +1347,26 @@ task submit_palette_cmd(st: EditorState) -> EditorState:
         "Reload File" -> return reload_file_cmd(st)
         "Run chant check" -> return handle_run_check(st)
         "Format Document" -> return handle_format_doc(st)
+        "Open Config" -> return open_config_cmd(st)
+        "Help / Keybindings" -> return open_help_cmd(st)
         _ -> return cancel_prompt(st)
+
+task open_help_cmd(st: EditorState) -> EditorState:
+    return enter_prompt(st, PromptMode.Help, "")
+
+task open_config_cmd(st: EditorState) -> EditorState:
+    env "HOME" or "" = home
+    if home == "":
+        return with_ide(st, st.ide, "HOME not set")
+    imm dir: TEXT = f"{home}/.config/clef"
+    imm cfg_path: TEXT = f"{dir}/config"
+    if cfg_path does not exist:
+        capture exec ["mkdir", "-p", dir] = _ignored or:
+            return with_ide(st, st.ide, "Cannot create ~/.config/clef")
+        imm tmpl: TEXT = "# clef configuration\ntab_width=4\nline_numbers=true\nsoft_wrap=false\ncolor_column=80\nformat_on_save=false\nsidebar_width=22\nauto_pair=true\nauto_indent=true\n"
+        write tmpl to cfg_path or:
+            return with_ide(st, st.ide, "Cannot write config template")
+    return open_path_in_new_tab(st, cfg_path)
 
 task toggle_gutter_cmd(st: EditorState) -> EditorState:
     imm o = st.opts
@@ -1834,6 +1895,7 @@ task switch_tab(st: EditorState, delta: NUMBER) -> EditorState:
 pub task handle_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
     match st.prompt_mode:
         PromptMode.None -> return handle_normal_key(st, ev)
+        PromptMode.Help -> return cancel_prompt(st)
         PromptMode.ReplaceConfirm -> return handle_replace_confirm_key(st, ev)
         _ -> return handle_prompt_key(st, ev)
 
@@ -1947,6 +2009,7 @@ task handle_normal_key_inner(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.FindRefs -> return handle_find_refs(st)
         term.KeyKind.RenameSym -> return handle_start_rename(st)
         term.KeyKind.QuickInfo -> return handle_quick_info(st)
+        term.KeyKind.Help -> return open_help_cmd(st)
         term.KeyKind.NextDiag -> return handle_step_diag(st, 1)
         term.KeyKind.PrevDiag -> return handle_step_diag(st, -1)
         term.KeyKind.JumpBack -> return handle_jump_back(st)

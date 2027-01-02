@@ -62,6 +62,8 @@ pub task palette_commands() -> LIST<TEXT>:
     add "Toggle Wrap" to cmds
     add "Run chant check" to cmds
     add "Format Document" to cmds
+    add "Open Config" to cmds
+    add "Help / Keybindings" to cmds
     return cmds
 
 # Returns true if a relative path should be hidden from Quick Switcher.
