@@ -105,7 +105,7 @@ task default_ide(buf: buffer.TextBuffer) -> IdeState:
     return IdeState(
         symbols: idx,
         jumps: ixmod.jump_empty(),
-        explorer: exmod.ExplorerState(open: true, selected: 0, entries: exmod.explorer_scan(), root_dir: "."),
+        explorer: exmod.ExplorerState(open: true, selected: 0, entries: exmod.explorer_scan(), root_dir: ".", scroll_off: 0),
         runner: rnmod.runner_empty(),
         outline_lines: empty_ol,
         comp_items: empty_cp,
@@ -461,6 +461,19 @@ task is_welcome_active(st: EditorState) -> FLAG:
     imm show_tabs = tabs.tabs_visible(st.tabbar)
     return b.path == "" and not b.dirty and total <= 1 and first == "" and vrows >= 8 and st.cols >= 44 and not show_tabs
 
+# Dispatches wheel scroll to the rightbar when the pointer is over it, otherwise scrolls editor.
+task handle_mouse_scroll(st: EditorState, packed: NUMBER, delta: NUMBER) -> EditorState:
+    imm wheel_col: NUMBER = packed % 10000
+    imm d = st.ide
+    imm ex = d.explorer
+    imm o = st.opts
+    imm show_sidebar = ex.open and exmod.explorer_fits_terminal(st.cols) and not is_welcome_active(st)
+    if show_sidebar and wheel_col > st.cols - o.sidebar_width - 1:
+        imm next_ex = exmod.explorer_scroll(ex, delta)
+        imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: d.comp_sel, comp_open: d.comp_open)
+        return with_ide(st, next_ide, st.status_msg)
+    return scroll_viewport(st, delta)
+
 # Handles SGR left-click: switches tab on row 1, opens sidebar file, or places cursor in text.
 task handle_mouse_click(st: EditorState, packed: NUMBER) -> EditorState:
     imm click_row: NUMBER = (packed - (packed % 10000)) / 10000
@@ -478,7 +491,7 @@ task handle_mouse_click(st: EditorState, packed: NUMBER) -> EditorState:
         if buffer.num_eq(rel_r, 1):
             return click_sidebar_action(st, click_col - (st.cols - o.sidebar_width))
         if rel_r >= 3:
-            return open_sidebar_file_at(st, rel_r - 3)
+            return open_sidebar_file_at(st, rel_r - 3 + ex.scroll_off)
         return st
     imm total = buffer.buffer_line_count(st.buf)
     imm gw: NUMBER = if o.show_gutter then gutter_width(total) + 1 else 0
@@ -518,17 +531,17 @@ task open_sidebar_file_at(st: EditorState, idx: NUMBER) -> EditorState:
     if chosen == "../":
         imm parent = exmod.explorer_parent_dir(ex.root_dir)
         imm next_entries = exmod.explorer_scan_dir(parent)
-        imm next_ex = exmod.ExplorerState(open: true, selected: 0, entries: next_entries, root_dir: parent)
+        imm next_ex = exmod.ExplorerState(open: true, selected: 0, entries: next_entries, root_dir: parent, scroll_off: 0)
         imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
         return with_ide(st, next_ide, f"Folder: {parent}")
     if exmod.explorer_is_dir(chosen):
         imm clean_dir = if chosen ends with "/" then buffer.text_slice(chosen, 0, buffer.text_len(chosen) - 1) else chosen
         imm next_entries = exmod.explorer_scan_dir(clean_dir)
-        imm next_ex = exmod.ExplorerState(open: true, selected: 0, entries: next_entries, root_dir: clean_dir)
+        imm next_ex = exmod.ExplorerState(open: true, selected: 0, entries: next_entries, root_dir: clean_dir, scroll_off: 0)
         imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
         return with_ide(st, next_ide, f"Folder: {clean_dir}")
     imm loaded = buffer.buffer_load(chosen)
-    imm next_ex = exmod.ExplorerState(open: ex.open, selected: idx, entries: ex.entries, root_dir: ex.root_dir)
+    imm next_ex = exmod.ExplorerState(open: ex.open, selected: idx, entries: ex.entries, root_dir: ex.root_dir, scroll_off: ex.scroll_off)
     imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
     imm e = st.ext
     return EditorState(
@@ -696,7 +709,7 @@ task render_help_overlay(cols: NUMBER, sel: NUMBER) -> TEXT:
     add "Ctrl+F   Find  Ctrl+H Replace  Ctrl+G Go to line" to lines
     add "F12/Alt+. Def   S-F12 Refs  F2 Rename   Alt+K Info" to lines
     add "Ctrl+B   Check  F8/S-F8 Err F5 Run  F6 Test  Alt+` Log" to lines
-    return pal.render_palette_overlay(pal.PaletteMode.Commands, "clef v1.0.0 - Keybindings & Commands", lines, sel, cols)
+    return pal.render_palette_overlay(pal.PaletteMode.Commands, "clef v1.1.0 - Keybindings & Commands", lines, sel, cols)
 
 # Exact integer floor(x / 2) so ANSI cursor coordinates never emit ".5".
 task int_half_floor(x: NUMBER) -> NUMBER:
@@ -1500,7 +1513,7 @@ task submit_open_folder(st: EditorState) -> EditorState:
         return with_ide(st, st.ide, f"Not a folder: {target}")
     imm entries = exmod.explorer_scan_dir(target)
     imm d = st.ide
-    imm next_ex = exmod.ExplorerState(open: true, selected: 0, entries: entries, root_dir: target)
+    imm next_ex = exmod.ExplorerState(open: true, selected: 0, entries: entries, root_dir: target, scroll_off: 0)
     imm next_ide = IdeState(
         symbols: d.symbols,
         jumps: d.jumps,
@@ -1929,80 +1942,51 @@ task handle_prompt_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.Char -> return prompt_append(st, ev.ch)
         _ -> return st
 
+# Applies live Find preview when typing inside `PromptMode.Find`.
+task apply_live_find(st: EditorState, next_in: TEXT) -> EditorState:
+    mut next_r: NUMBER = st.row
+    mut next_c: NUMBER = st.col
+    if st.prompt_mode == PromptMode.Find and next_in != "":
+        imm hit = buffer.buffer_find_forward(st.buf, next_in, st.row, st.col)
+        if hit.found:
+            next_r = hit.row
+            next_c = hit.col
+    return scroll_to_cursor(EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: st.ext,
+        ide: st.ide,
+        row: next_r,
+        col: next_c,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: st.status_msg,
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: st.prompt_mode,
+        prompt_input: next_in,
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    ))
+
 task prompt_delete_word(st: EditorState) -> EditorState:
     imm n = buffer.text_len(st.prompt_input)
     imm cut = eu.prev_word_col(st.prompt_input, n)
     imm next_in: TEXT = if cut > 0 then buffer.text_slice(st.prompt_input, 0, cut) else ""
-    return EditorState(
-        buf: st.buf,
-        tabbar: st.tabbar,
-        opts: st.opts,
-        ext: st.ext,
-        ide: st.ide,
-        row: st.row,
-        col: st.col,
-        row_offset: st.row_offset,
-        col_offset: st.col_offset,
-        rows: st.rows,
-        cols: st.cols,
-        status_msg: st.status_msg,
-        quit_warned: false,
-        should_quit: false,
-        prompt_mode: st.prompt_mode,
-        prompt_input: next_in,
-        last_query: st.last_query,
-        pal_items: st.pal_items,
-        pal_sel: 0,
-    )
+    return apply_live_find(st, next_in)
 
 task prompt_backspace(st: EditorState) -> EditorState:
     imm n = buffer.text_len(st.prompt_input)
     imm next_in: TEXT = if n > 0 then buffer.text_slice(st.prompt_input, 0, n - 1) else ""
-    return EditorState(
-        buf: st.buf,
-        tabbar: st.tabbar,
-        opts: st.opts,
-        ext: st.ext,
-        ide: st.ide,
-        row: st.row,
-        col: st.col,
-        row_offset: st.row_offset,
-        col_offset: st.col_offset,
-        rows: st.rows,
-        cols: st.cols,
-        status_msg: st.status_msg,
-        quit_warned: false,
-        should_quit: false,
-        prompt_mode: st.prompt_mode,
-        prompt_input: next_in,
-        last_query: st.last_query,
-        pal_items: st.pal_items,
-        pal_sel: 0,
-    )
+    return apply_live_find(st, next_in)
 
 task prompt_append(st: EditorState, ch: TEXT) -> EditorState:
     imm next_in: TEXT = f"{st.prompt_input}{ch}"
-    return EditorState(
-        buf: st.buf,
-        tabbar: st.tabbar,
-        opts: st.opts,
-        ext: st.ext,
-        ide: st.ide,
-        row: st.row,
-        col: st.col,
-        row_offset: st.row_offset,
-        col_offset: st.col_offset,
-        rows: st.rows,
-        cols: st.cols,
-        status_msg: st.status_msg,
-        quit_warned: false,
-        should_quit: false,
-        prompt_mode: st.prompt_mode,
-        prompt_input: next_in,
-        last_query: st.last_query,
-        pal_items: st.pal_items,
-        pal_sel: 0,
-    )
+    return apply_live_find(st, next_in)
 
 # Handles navigation inside an open Quickfix panel (`Up`, `Down`, `Enter`, `Esc`).
 task handle_quickfix_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
@@ -2285,8 +2269,8 @@ task handle_normal_key_inner(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.End -> return move_cursor(st, st.row, buffer.buffer_line_len(st.buf, st.row))
         term.KeyKind.PageUp -> return move_cursor(st, st.row - vrows, st.col)
         term.KeyKind.PageDown -> return move_cursor(st, st.row + vrows, st.col)
-        term.KeyKind.ScrollUp -> return scroll_viewport(st, -3)
-        term.KeyKind.ScrollDown -> return scroll_viewport(st, 3)
+        term.KeyKind.ScrollUp -> return handle_mouse_scroll(st, ev.code, -3)
+        term.KeyKind.ScrollDown -> return handle_mouse_scroll(st, ev.code, 3)
         term.KeyKind.MouseClick -> return handle_mouse_click(st, ev.code)
         term.KeyKind.MouseDrag -> return handle_mouse_drag(st, ev.code)
         term.KeyKind.PrevTab -> return switch_tab(st, -1)
@@ -3152,7 +3136,7 @@ pub task open_initial_files_ro(paths: LIST<TEXT>, read_only: FLAG) -> EditorStat
     imm first_path = tabs.tabs_text_at(paths, 0)
     if fs_is_dir(first_path):
         imm empty_buf = buffer.buffer_empty()
-        imm ex = exmod.ExplorerState(open: true, selected: 0, entries: exmod.explorer_scan_dir(first_path), root_dir: first_path)
+        imm ex = exmod.ExplorerState(open: true, selected: 0, entries: exmod.explorer_scan_dir(first_path), root_dir: first_path, scroll_off: 0)
         imm base = state_new_with_tabs_ro(empty_buf, tabs.tabs_single("", ""), sz.rows, sz.cols, read_only)
         imm d = base.ide
         imm next_ide = IdeState(

@@ -6,6 +6,7 @@ pub record ExplorerState:
     selected: NUMBER
     entries: LIST<TEXT>
     root_dir: TEXT
+    scroll_off: NUMBER
 
 task ex_eq(a: NUMBER, b: NUMBER) -> FLAG:
     return (a - b) < 0.0001 and (b - a) < 0.0001
@@ -29,7 +30,7 @@ task ex_slice(s: TEXT, start: NUMBER, end: NUMBER) -> TEXT:
 
 pub task explorer_empty() -> ExplorerState:
     imm es: LIST<TEXT> = []
-    return ExplorerState(open: false, selected: 0, entries: es, root_dir: ".")
+    return ExplorerState(open: false, selected: 0, entries: es, root_dir: ".", scroll_off: 0)
 
 pub task explorer_text_at(xs: LIST<TEXT>, target: NUMBER) -> TEXT:
     mut idx: NUMBER = 0
@@ -189,9 +190,9 @@ pub task explorer_parent_dir(p: TEXT) -> TEXT:
 
 pub task explorer_toggle(ex: ExplorerState) -> ExplorerState:
     if ex.open:
-        return ExplorerState(open: false, selected: ex.selected, entries: ex.entries, root_dir: ex.root_dir)
+        return ExplorerState(open: false, selected: ex.selected, entries: ex.entries, root_dir: ex.root_dir, scroll_off: ex.scroll_off)
     imm dir: TEXT = if ex.root_dir == "" then "." else ex.root_dir
-    return ExplorerState(open: true, selected: 0, entries: explorer_scan_dir(dir), root_dir: dir)
+    return ExplorerState(open: true, selected: 0, entries: explorer_scan_dir(dir), root_dir: dir, scroll_off: 0)
 
 pub task explorer_step(ex: ExplorerState, delta: NUMBER) -> ExplorerState:
     imm es = ex.entries
@@ -203,7 +204,20 @@ pub task explorer_step(ex: ExplorerState, delta: NUMBER) -> ExplorerState:
         sel = n - 1
     if sel >= n:
         sel = 0
-    return ExplorerState(open: ex.open, selected: sel, entries: ex.entries, root_dir: ex.root_dir)
+    return ExplorerState(open: ex.open, selected: sel, entries: ex.entries, root_dir: ex.root_dir, scroll_off: ex.scroll_off)
+
+# Scrolls the rightbar entry list vertically, clamped cleanly to [0 .. max(0, total - 1)].
+pub task explorer_scroll(ex: ExplorerState, delta: NUMBER) -> ExplorerState:
+    imm es = ex.entries
+    imm n = count of es
+    if n <= 1:
+        return ex
+    mut next_off: NUMBER = ex.scroll_off + delta
+    if next_off < 0:
+        next_off = 0
+    if next_off >= n:
+        next_off = n - 1
+    return ExplorerState(open: ex.open, selected: ex.selected, entries: ex.entries, root_dir: ex.root_dir, scroll_off: next_off)
 
 task ex_spaces(n: NUMBER) -> TEXT:
     mut out: TEXT = ""
@@ -238,7 +252,7 @@ pub task explorer_render_row_titled_h(ex: ExplorerState, row_idx: NUMBER, w: NUM
         imm ftr_raw = ex_truncate_cols(f" {total} items · .chs", w)
         imm ftr_sp = ex_spaces(w - ex_display_len(ftr_raw))
         return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;235;38;5;242m{ftr_raw}{ftr_sp}\x1b[0m"
-    imm item_idx = row_idx - 3
+    imm item_idx = ex.scroll_off + (row_idx - 3)
     if item_idx >= total:
         imm sp = ex_spaces(w)
         return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234m{sp}\x1b[0m"

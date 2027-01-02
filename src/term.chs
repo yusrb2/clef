@@ -292,9 +292,9 @@ task parse_sgr_mouse() -> KeyEvent:
 
 task decode_mouse_press(btn: NUMBER, col: NUMBER, row: NUMBER) -> KeyEvent:
     if btn > 63.5 and btn < 64.5:
-        return KeyEvent(kind: KeyKind.ScrollUp, code: 0, ch: "")
+        return KeyEvent(kind: KeyKind.ScrollUp, code: row * 10000 + col, ch: "")
     if btn > 64.5 and btn < 65.5:
-        return KeyEvent(kind: KeyKind.ScrollDown, code: 0, ch: "")
+        return KeyEvent(kind: KeyKind.ScrollDown, code: row * 10000 + col, ch: "")
     if btn > 31.5 and btn < 32.5:
         return KeyEvent(kind: KeyKind.MouseDrag, code: row * 10000 + col, ch: "")
     if btn < 0.5:
