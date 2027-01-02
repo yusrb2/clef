@@ -1,5 +1,6 @@
 CC ?= cc
-CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wno-unused-function
+CFLAGS ?= -std=c99 -Os -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-function
+LDFLAGS ?= -Wl,--gc-sections -s
 CHANT ?= /home/yusrTix/Projects/chant-lang/target/debug/chant
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
@@ -66,7 +67,7 @@ build:
 	python3 scripts/bundle.py
 	$(CHANT) build $(BUILD_DIR)/clef_bundle.chs --emit-c=$(EMIT_C) || test -f $(EMIT_C)
 	python3 scripts/patch_c.py $(EMIT_C)
-	$(CC) $(CFLAGS) $(EMIT_C) $(SHIM_C) -o $(TARGET)
+	$(CC) $(CFLAGS) $(EMIT_C) $(SHIM_C) $(LDFLAGS) -o $(TARGET)
 
 install: build
 	install -d "$(DESTDIR)$(BINDIR)"

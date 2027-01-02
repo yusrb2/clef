@@ -2184,57 +2184,6 @@ task handle_normal_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
         return handle_quickfix_key(st, ev)
     return handle_normal_key_inner(st, ev)
 
-# Interactive sidebar navigation (Up/Down select, Enter open, R refresh, Tab/Esc return to editor).
-task handle_explorer_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
-    imm d = st.ide
-    imm ex = d.explorer
-    if ev.kind == term.KeyKind.Esc or ev.kind == term.KeyKind.Tab or ev.kind == term.KeyKind.CtrlE:
-        imm next_ex = exmod.ExplorerState(open: false, selected: ex.selected, entries: ex.entries, root_dir: ex.root_dir)
-        imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
-        return with_ide(st, next_ide, "Editor focused")
-    if ev.kind == term.KeyKind.Up:
-        imm next_ex = exmod.explorer_step(ex, -1)
-        imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
-        return with_ide(st, next_ide, st.status_msg)
-    if ev.kind == term.KeyKind.Down:
-        imm next_ex = exmod.explorer_step(ex, 1)
-        imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
-        return with_ide(st, next_ide, st.status_msg)
-    if ev.kind == term.KeyKind.Enter:
-        imm chosen = exmod.explorer_text_at(ex.entries, ex.selected)
-        if chosen == "":
-            return st
-        imm loaded = buffer.buffer_load(chosen)
-        imm next_ex = exmod.ExplorerState(open: false, selected: ex.selected, entries: ex.entries, root_dir: ex.root_dir)
-        imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
-        imm e = st.ext
-        return EditorState(
-            buf: loaded,
-            tabbar: tabs.tabs_add(st.tabbar, loaded.path, buffer.buffer_to_text(loaded)),
-            opts: st.opts,
-            ext: default_extras(loaded.path, e.read_only),
-            ide: next_ide,
-            row: 0,
-            col: 0,
-            row_offset: 0,
-            col_offset: 0,
-            rows: st.rows,
-            cols: st.cols,
-            status_msg: f"Opened {chosen}",
-            quit_warned: false,
-            should_quit: false,
-            prompt_mode: PromptMode.None,
-            prompt_input: "",
-            last_query: st.last_query,
-            pal_items: st.pal_items,
-            pal_sel: 0,
-        )
-    if ev.kind == term.KeyKind.Char and ev.ch == "R":
-        imm next_ex = exmod.ExplorerState(open: true, selected: 0, entries: exmod.explorer_scan_dir(ex.root_dir), root_dir: ex.root_dir)
-        imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
-        return with_ide(st, next_ide, "Explorer refreshed")
-    return handle_normal_key_inner(st, ev)
-
 task handle_normal_key_inner(st: EditorState, ev: term.KeyEvent) -> EditorState:
     imm vrows = text_rows(st)
     match ev.kind:

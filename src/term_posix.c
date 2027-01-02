@@ -401,7 +401,7 @@ int64_t clef_term_read_byte(void) {
     pfd.fd = STDIN_FILENO;
     pfd.events = POLLIN;
     pfd.revents = 0;
-    int pr = poll(&pfd, 1, 20);
+    int pr = poll(&pfd, 1, 10);
     if (pr < 0) {
         if (errno == EINTR) {
             return -1;
