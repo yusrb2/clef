@@ -697,7 +697,7 @@ pub task render_frame(st: EditorState) -> TEXT:
 
     imm show_tabs = tabs.tabs_visible(st.tabbar)
     imm cur_line = buffer.buffer_list_line_at(lines, st.row)
-    imm show_welcome = b.path == "" and total <= 1 and cur_line == "" and vrows >= 8 and st.cols >= 44 and not show_sidebar and not show_tabs
+    imm show_welcome = b.path == "" and not b.dirty and total <= 1 and cur_line == "" and vrows >= 8 and st.cols >= 44 and not show_sidebar and not show_tabs
     if show_welcome:
         imm welcome = render_welcome_banner(st, total, cur_line, vrows, sidebar_w)
         imm overlay = render_active_palette(st)
