@@ -132,17 +132,67 @@ task ex_append_find_lines(raw: TEXT, is_dir: FLAG, out: LIST<TEXT>, limit: NUMBE
         start = nl + 1
     return acc
 
-# Scans only the opened folder (`-maxdepth 1`) in 2 fast subprocesses (dirs first, then files).
+# Lowercases an ASCII byte code for case-insensitive alphabetical sorting.
+task ex_lower_byte(b: NUMBER) -> NUMBER:
+    if b > 64.5 and b < 90.5:
+        return b + 32
+    return b
+
+# Returns true if `a` sorts strictly before `b` (case-insensitive, byte order).
+task ex_str_lt(a: TEXT, b: TEXT) -> FLAG:
+    imm na = ex_len(a)
+    imm nb = ex_len(b)
+    imm sla = a[0..]
+    imm slb = b[0..]
+    mut i: NUMBER = 0
+    while i < na and i < nb:
+        imm ba = ex_lower_byte(byte_at(sla, i))
+        imm bb = ex_lower_byte(byte_at(slb, i))
+        if ba < bb:
+            return true
+        if ba > bb:
+            return false
+        i += 1
+    return na < nb
+
+# Inserts `item` into already-sorted `sorted` list in ascending alphabetical order.
+task ex_insert_sorted(sorted: LIST<TEXT>, item: TEXT) -> LIST<TEXT>:
+    mut out: LIST<TEXT> = []
+    mut placed: FLAG = false
+    for cur in sorted:
+        if not placed and ex_str_lt(item, cur):
+            add item to out
+            placed = true
+        add cur to out
+    if not placed:
+        add item to out
+    return out
+
+# Sorts a list of paths alphabetically (case-insensitive, zero external subprocess).
+pub task explorer_sort_entries(xs: LIST<TEXT>) -> LIST<TEXT>:
+    mut out: LIST<TEXT> = []
+    for item in xs:
+        out = ex_insert_sorted(out, item)
+    return out
+
+# Scans only the opened folder (`-maxdepth 1`) in 2 fast subprocesses (sorted dirs first, then files).
 pub task explorer_scan_dir(root_dir: TEXT) -> LIST<TEXT>:
     imm dir: TEXT = if root_dir == "" then "." else root_dir
     mut out: LIST<TEXT> = []
     add "../" to out
+    mut dirs_only: LIST<TEXT> = []
     capture exec ["find", dir, "-maxdepth", "1", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", "-o", "-name", "target", "-o", "-name", "build", ")", "-prune", "-o", "-type", "d", "-print"] = dirs_raw or:
         return out
-    out = ex_append_find_lines(dirs_raw, true, out, 300)
+    dirs_only = explorer_sort_entries(ex_append_find_lines(dirs_raw, true, dirs_only, 300))
+    for d in dirs_only:
+        add d to out
+    mut files_only: LIST<TEXT> = []
     capture exec ["find", dir, "-maxdepth", "1", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", "-o", "-name", "target", "-o", "-name", "build", ")", "-prune", "-o", "-type", "f", "-print"] = files_raw or:
         return out
-    return ex_append_find_lines(files_raw, false, out, 300)
+    files_only = explorer_sort_entries(ex_append_find_lines(files_raw, false, files_only, 300))
+    for f_item in files_only:
+        add f_item to out
+    return out
 
 # Returns true when `path` is a directory (portable POSIX `test -d`).
 pub task explorer_is_dir(path: TEXT) -> FLAG:

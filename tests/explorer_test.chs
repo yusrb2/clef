@@ -17,3 +17,15 @@ test "explorer starts closed and steps with wrap-around":
     assert_eq(sc2.scroll_off, 0)
     assert ex.explorer_render_row(s0, 0, 22) != ""
     assert ex.explorer_render_row(ex.explorer_empty(), 0, 22) == ""
+
+test "explorer_sort_entries sorts case-insensitively ascending":
+    mut raw: LIST<TEXT> = []
+    add "8.percabangan.chs" to raw
+    add "2.variabel.chs" to raw
+    add "1.hello.chs" to raw
+    add "Alpha.chs" to raw
+    imm sorted = ex.explorer_sort_entries(raw)
+    assert_eq(ex.explorer_text_at(sorted, 0), "1.hello.chs")
+    assert_eq(ex.explorer_text_at(sorted, 1), "2.variabel.chs")
+    assert_eq(ex.explorer_text_at(sorted, 2), "8.percabangan.chs")
+    assert_eq(ex.explorer_text_at(sorted, 3), "Alpha.chs")
