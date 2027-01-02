@@ -11,8 +11,10 @@ extern "C" task clef_frame_reset()
 extern "C" task clef_frame_append_cstr(ptr: PTR) -> INT
 extern "C" task clef_frame_flush() -> INT
 
-# Printable ASCII table (codes 32..=126) for zero-allocation single-byte slicing.
-const ASCII_PRINTABLE: TEXT = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+# Printable ASCII slices split around ' ' (32), '!' (33), '"' (34), and '\' (92)
+# to avoid Chant const string trimming and escape-length drift.
+const ASCII_35_91: TEXT = r"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ["
+const ASCII_93_126: TEXT = r"]^_`abcdefghijklmnopqrstuvwxyz{|}~"
 
 # Canonical keyboard event kinds parsed from raw terminal byte streams.
 pub enum KeyKind:
@@ -106,9 +108,19 @@ task int_to_num(val: INT) -> NUMBER:
 pub task ascii_char(code: NUMBER) -> TEXT:
     if code < 32 or code > 126:
         return ""
-    imm idx: NUMBER = code - 32
-    imm out: TEXT = f"{ASCII_PRINTABLE[idx..idx + 1]}"
-    return out
+    if code < 33:
+        return " "
+    if code < 34:
+        return "!"
+    if code < 35:
+        return "\""
+    if code < 92:
+        imm idx: NUMBER = code - 35
+        return f"{ASCII_35_91[idx..idx + 1]}"
+    if code < 93:
+        return "\\"
+    imm idx: NUMBER = code - 93
+    return f"{ASCII_93_126[idx..idx + 1]}"
 
 # Enters POSIX raw mode and switches to the alternate screen buffer.
 #[must_close]
