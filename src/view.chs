@@ -495,11 +495,11 @@ task expand_home(path: TEXT) -> TEXT:
     imm rest = buffer.text_slice(path, 1, buffer.text_len(path))
     return f"{home}{rest}"
 
-# Dispatches clicks on the compact rightbar action row (` +New  ^Dir  xHide`).
+# Dispatches clicks on the compact rightbar action row (` +New   Open   Hide`).
 task click_sidebar_action(st: EditorState, local_x: NUMBER) -> EditorState:
     if local_x <= 6:
         return handle_new_file(st)
-    if local_x <= 12:
+    if local_x <= 13:
         return enter_prompt(st, PromptMode.OpenFolder, "")
     return toggle_explorer(st)
 

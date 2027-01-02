@@ -287,6 +287,7 @@ static int g_raw_active = 0;
 static volatile sig_atomic_t g_resized = 0;
 static int64_t g_last_rows = 0;
 static int64_t g_last_cols = 0;
+static uint32_t g_resize_poll_tick = 0;
 
 int64_t clef_term_rows(void);
 int64_t clef_term_cols(void);
@@ -371,6 +372,10 @@ int64_t clef_term_cols(void) {
 }
 
 int64_t clef_term_poll_resize(void) {
+    /* Always check ioctl immediately on SIGWINCH; otherwise throttle fallback polling. */
+    if (!g_resized && (++g_resize_poll_tick % 10u) != 0u) {
+        return 0;
+    }
     struct winsize ws;
     int64_t cur_r = g_last_rows;
     int64_t cur_c = g_last_cols;

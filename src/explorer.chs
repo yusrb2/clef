@@ -223,7 +223,7 @@ pub task explorer_render_row_titled(ex: ExplorerState, row_idx: NUMBER, w: NUMBE
         imm sp = ex_spaces(w - ex_display_len(hdr))
         return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;236;1;38;5;73m{hdr}{sp}\x1b[0m"
     if ex_eq(row_idx, 1):
-        imm bar_raw = ex_truncate_cols(" +New  ^Dir  xHide", w)
+        imm bar_raw = ex_truncate_cols(" +New   Open   Hide", w)
         imm bar_sp = ex_spaces(w - ex_display_len(bar_raw))
         return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;235;38;5;245m{bar_raw}{bar_sp}\x1b[0m"
     imm item_idx = row_idx - 2
