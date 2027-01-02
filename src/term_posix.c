@@ -6,7 +6,7 @@
 #include <string.h>
 #include <windows.h>
 
-#define CLEF_FRAME_CAP (256u * 1024u)
+#define CLEF_FRAME_CAP (128u * 1024u)
 static char g_frame_buf[CLEF_FRAME_CAP];
 static size_t g_frame_len = 0;
 static char g_prev_frame[CLEF_FRAME_CAP];
@@ -144,7 +144,7 @@ int64_t clef_async_poll(void) { return -1; }
 #include <unistd.h>
 
 /* Per-frame scratch arena (256 KiB static, zero malloc/free per render). */
-#define CLEF_FRAME_CAP (256u * 1024u)
+#define CLEF_FRAME_CAP (128u * 1024u)
 static char g_frame_buf[CLEF_FRAME_CAP];
 static size_t g_frame_len = 0;
 static char g_prev_frame[CLEF_FRAME_CAP];
@@ -153,7 +153,7 @@ static size_t g_prev_frame_len = 0;
 /* Non-blocking async subprocess state (single active chant check job). */
 static int g_async_fd = -1;
 static pid_t g_async_pid = -1;
-static char g_async_buf[65536];
+static char g_async_buf[32768];
 static size_t g_async_len = 0;
 
 void clef_frame_reset(void) {

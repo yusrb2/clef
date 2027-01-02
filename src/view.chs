@@ -756,6 +756,12 @@ task render_active_palette(st: EditorState) -> TEXT:
 # Renders the entire screen in ONE pass over `buffer_all_lines` with synchronized output.
 pub task render_frame(st: EditorState) -> TEXT:
     imm vrows = text_rows(st)
+    if is_welcome_active(st):
+        imm welcome = render_welcome_banner(st, 1, "", vrows, 0)
+        imm overlay = render_active_palette(st)
+        imm bar = render_status_bar(st, "")
+        return f"\x1b[?2026h\x1b[?25l\x1b[2J\x1b[H{welcome}{overlay}\x1b[{st.rows};1H{bar}\x1b[K\x1b[?2026l"
+
     imm b = st.buf
     imm lines = buffer.buffer_all_lines(b)
     imm total = count of lines
@@ -785,12 +791,6 @@ pub task render_frame(st: EditorState) -> TEXT:
             imm screen_r: NUMBER = (if show_tabs then 2 else 1) + sy
             sb_overlay = f"{sb_overlay}\x1b[{screen_r};{sb_col}H{ex_row}"
             sy += 1
-    imm show_welcome = b.path == "" and not b.dirty and total <= 1 and cur_line == "" and vrows >= 8 and st.cols >= 44 and not show_tabs
-    if show_welcome:
-        imm welcome = render_welcome_banner(st, total, cur_line, vrows, 0)
-        imm overlay = render_active_palette(st)
-        imm bar = render_status_bar(st, cur_line)
-        return f"\x1b[?2026h\x1b[?25l\x1b[2J\x1b[H{welcome}{overlay}\x1b[{st.rows};1H{bar}\x1b[K\x1b[?2026l"
 
     imm tab_hdr: TEXT = if show_tabs then render_synced_tabline(st, b) else ""
     imm top_offset: NUMBER = if show_tabs then 2 else 1
