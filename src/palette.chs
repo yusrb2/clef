@@ -84,31 +84,41 @@ task strip_dot_slash(p: TEXT) -> TEXT:
         return pal_slice(p, 2, pal_len(p))
     return p
 
-# Appends `line` (stripped of leading "./") if non-empty and not in an ignored directory.
-task add_if_visible(files: LIST<TEXT>, line: TEXT) -> LIST<TEXT>:
-    if line == "" or should_skip_path(line):
-        return files
-    mut out: LIST<TEXT> = []
-    for item in files:
-        add item to out
-    add strip_dot_slash(line) to out
-    return out
+# Returns true if `b` is ASCII '\n' (10).
+task pal_is_nl(b: NUMBER) -> FLAG:
+    return b > 9.5 and b < 10.5
 
-# Scans files in the current directory using shell-free `capture exec ["find", ...]`.
+# Returns true when a relative file path should be listed in Quick Open.
+task is_visible_file(line: TEXT) -> FLAG:
+    if line == "" or should_skip_path(line):
+        return false
+    return true
+
+# Finds the index of the next '\n' at or after `from`, or `n` if none.
+task pal_next_nl(sl: SLICE, from: NUMBER, n: NUMBER) -> NUMBER:
+    mut j: NUMBER = from
+    while j < n:
+        if pal_is_nl(byte_at(sl, j)):
+            return j
+        j += 1
+    return n
+
+# Scans files in the current directory in O(N), pruning hidden/heavy dirs and capping at 300 entries.
 pub task scan_project_files() -> LIST<TEXT>:
     mut files: LIST<TEXT> = []
-    capture exec ["find", ".", "-maxdepth", "4", "-type", "f"] = raw or:
+    capture exec ["find", ".", "-maxdepth", "4", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", "-o", "-name", "target", "-o", "-name", "build", ")", "-prune", "-o", "-type", "f", "-print"] = raw or:
         return files
     imm n = pal_len(raw)
+    imm sl = raw[0..]
     mut start: NUMBER = 0
-    mut i: NUMBER = 0
-    while i < n:
-        if pal_slice(raw, i, i + 1) == "\n":
-            files = add_if_visible(files, pal_slice(raw, start, i))
-            start = i + 1
-        i += 1
-    if start < n:
-        files = add_if_visible(files, pal_slice(raw, start, n))
+    mut added: NUMBER = 0
+    while start < n and added < 300:
+        imm nl = pal_next_nl(sl, start, n)
+        imm line = pal_slice(raw, start, nl)
+        if is_visible_file(line):
+            add strip_dot_slash(line) to files
+            added += 1
+        start = nl + 1
     return files
 
 # Filters `items` by `query` using case-insensitive subsequence matching.
