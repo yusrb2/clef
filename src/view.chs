@@ -469,13 +469,18 @@ task handle_mouse_click(st: EditorState, packed: NUMBER) -> EditorState:
         target_c = 0
     return move_cursor(st, target_r, target_c)
 
-# Opens the file at `idx` in the sidebar explorer (or returns `st` unchanged if blank).
+# Opens a file or drills into a folder when clicked in the right-edge sidebar.
 task open_sidebar_file_at(st: EditorState, idx: NUMBER) -> EditorState:
     imm d = st.ide
     imm ex = d.explorer
     imm chosen = exmod.explorer_text_at(ex.entries, idx)
     if chosen == "":
         return st
+    if exmod.explorer_is_dir(chosen):
+        imm next_entries = exmod.explorer_scan_dir(chosen)
+        imm next_ex = exmod.ExplorerState(open: true, selected: 0, entries: next_entries)
+        imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
+        return with_ide(st, next_ide, f"Folder: {chosen}")
     imm loaded = buffer.buffer_load(chosen)
     imm next_ex = exmod.ExplorerState(open: ex.open, selected: idx, entries: ex.entries)
     imm next_ide = IdeState(symbols: d.symbols, jumps: d.jumps, explorer: next_ex, runner: d.runner, outline_lines: d.outline_lines, comp_items: d.comp_items, comp_sel: 0, comp_open: false)
@@ -501,6 +506,30 @@ task open_sidebar_file_at(st: EditorState, idx: NUMBER) -> EditorState:
         pal_items: st.pal_items,
         pal_sel: 0,
     )
+
+# Resizes the right-edge Explorer sidebar while dragging its border with the mouse.
+task handle_mouse_drag(st: EditorState, packed: NUMBER) -> EditorState:
+    imm click_col: NUMBER = packed % 10000
+    imm d = st.ide
+    imm ex = d.explorer
+    if not ex.open or not exmod.explorer_fits_terminal(st.cols):
+        return st
+    imm next_w = buffer.clamp_num(st.cols - click_col, 14, 48)
+    imm o = st.opts
+    if buffer.num_eq(next_w, o.sidebar_width):
+        return st
+    imm next_opts = UiOpts(
+        show_gutter: o.show_gutter,
+        wrap_lines: o.wrap_lines,
+        crlf_mode: o.crlf_mode,
+        tab_width: o.tab_width,
+        color_column: o.color_column,
+        format_on_save: o.format_on_save,
+        sidebar_width: next_w,
+        auto_pair: o.auto_pair,
+        auto_indent: o.auto_indent,
+    )
+    return with_opts_and_close(st, next_opts, f"Sidebar: {next_w} cols")
 
 # Switches directly to the clicked tab in the top tabline.
 task click_on_tabline(st: EditorState, click_col: NUMBER) -> EditorState:
@@ -716,10 +745,10 @@ pub task render_frame(st: EditorState) -> TEXT:
             sy += 1
     imm show_welcome = b.path == "" and not b.dirty and total <= 1 and cur_line == "" and vrows >= 8 and st.cols >= 44 and not show_tabs
     if show_welcome:
-        imm welcome = render_welcome_banner(st, total, cur_line, vrows, sidebar_w)
+        imm welcome = render_welcome_banner(st, total, cur_line, vrows, 0)
         imm overlay = render_active_palette(st)
         imm bar = render_status_bar(st, cur_line)
-        return f"\x1b[?2026h\x1b[?25l\x1b[2J\x1b[H{welcome}{sb_overlay}{overlay}\x1b[{st.rows};1H{bar}\x1b[K\x1b[?2026l"
+        return f"\x1b[?2026h\x1b[?25l\x1b[2J\x1b[H{welcome}{overlay}\x1b[{st.rows};1H{bar}\x1b[K\x1b[?2026l"
 
     imm tab_hdr: TEXT = if show_tabs then render_synced_tabline(st, b) else ""
     imm top_offset: NUMBER = if show_tabs then 2 else 1
@@ -2162,6 +2191,7 @@ task handle_normal_key_inner(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.ScrollUp -> return scroll_viewport(st, -3)
         term.KeyKind.ScrollDown -> return scroll_viewport(st, 3)
         term.KeyKind.MouseClick -> return handle_mouse_click(st, ev.code)
+        term.KeyKind.MouseDrag -> return handle_mouse_drag(st, ev.code)
         term.KeyKind.PrevTab -> return switch_tab(st, -1)
         term.KeyKind.NextTab -> return switch_tab(st, 1)
         term.KeyKind.GotoDef -> return handle_goto_def(st)

@@ -53,7 +53,7 @@ void clef_term_restore(void) {
     if (!g_win_raw_active) return;
     HANDLE hout = GetStdHandle(STD_OUTPUT_HANDLE);
     DWORD written = 0;
-    const char *seq = "\x1b[?25h\x1b[?1006l\x1b[?1000l\x1b[?1049l\x1b[0m";
+    const char *seq = "\x1b[?25h\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?1049l\x1b[0m";
     WriteFile(hout, seq, (DWORD)strlen(seq), &written, NULL);
     SetConsoleMode(hout, g_orig_out_mode);
     SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), g_orig_in_mode);
@@ -74,7 +74,7 @@ int64_t clef_term_enter_raw(void) {
     g_win_raw_active = 1;
     g_prev_frame_len = 0;
     atexit(clef_term_restore);
-    const char *seq = "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?25l";
+    const char *seq = "\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?25l";
     DWORD written = 0;
     WriteFile(hout, seq, (DWORD)strlen(seq), &written, NULL);
     CONSOLE_SCREEN_BUFFER_INFO info;
@@ -299,7 +299,7 @@ void clef_term_restore(void) {
     g_raw_active = 0;
     g_prev_frame_len = 0;
     /* Ensure cursor is visible, disable mouse tracking, and leave alternate screen. */
-    const char *seq = "\x1b[?25h\x1b[?1006l\x1b[?1000l\x1b[?1049l\x1b[0m";
+    const char *seq = "\x1b[?25h\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?1049l\x1b[0m";
     size_t len = strlen(seq);
     ssize_t ignored = write(STDOUT_FILENO, seq, len);
     (void)ignored;
@@ -340,7 +340,7 @@ int64_t clef_term_enter_raw(void) {
     sigaction(SIGWINCH, &sa, NULL);
 
     /* Switch to alternate screen buffer, enable SGR mouse tracking, and hide cursor. */
-    const char *seq = "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?25l";
+    const char *seq = "\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?25l";
     size_t len = strlen(seq);
     ssize_t ignored = write(STDOUT_FILENO, seq, len);
     (void)ignored;

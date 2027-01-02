@@ -81,7 +81,7 @@ task ex_basename(p: TEXT) -> TEXT:
         return ex_slice(p, last_slash + 1, n)
     return p
 
-# Scans only the opened folder (`-maxdepth 1`), pruning hidden/heavy dirs and capping at 300 entries.
+# Scans only the opened folder (`-maxdepth 1`), tagging dirs with trailing '/' (zero subprocesses per frame).
 pub task explorer_scan_dir(root_dir: TEXT) -> LIST<TEXT>:
     imm dir: TEXT = if root_dir == "" then "." else root_dir
     mut out: LIST<TEXT> = []
@@ -96,10 +96,19 @@ pub task explorer_scan_dir(root_dir: TEXT) -> LIST<TEXT>:
         imm line = ex_slice(raw, start, nl)
         if ex_is_visible(line):
             imm clean: TEXT = if line starts with "./" then ex_slice(line, 2, ex_len(line)) else line
-            add clean to out
+            imm tagged: TEXT = if explorer_is_dir(clean) then f"{clean}/" else clean
+            add tagged to out
             added += 1
         start = nl + 1
     return out
+
+# Returns true when `path` is a directory (portable POSIX `test -d`).
+pub task explorer_is_dir(path: TEXT) -> FLAG:
+    if path == "":
+        return false
+    capture exec ["test", "-d", path] = _ok or:
+        return false
+    return true
 
 # Formats the sidebar header from an opened folder path (defaults to "EXPLORER").
 pub task explorer_header_title(folder_path: TEXT) -> TEXT:
@@ -145,7 +154,7 @@ pub task explorer_render_row_titled(ex: ExplorerState, row_idx: NUMBER, w: NUMBE
     if not ex.open:
         return ""
     if ex_eq(row_idx, 0):
-        imm hdr_raw: TEXT = if title == "" then " EXPLORER" else f" {title}"
+        imm hdr_raw: TEXT = if title == "" then "  EXPLORER" else f"  {title}"
         imm hdr = ex_slice(hdr_raw, 0, w)
         imm sp = ex_spaces(w - ex_len(hdr))
         return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;236;1;38;5;73m{hdr}{sp}\x1b[0m"
@@ -155,13 +164,25 @@ pub task explorer_render_row_titled(ex: ExplorerState, row_idx: NUMBER, w: NUMBE
     if item_idx >= total:
         imm sp = ex_spaces(w)
         return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234m{sp}\x1b[0m"
-    imm raw_name = ex_basename(explorer_text_at(es, item_idx))
-    mut label: TEXT = f" {raw_name}"
+    imm raw_path = explorer_text_at(es, item_idx)
+    imm is_dir_entry = raw_path ends with "/"
+    imm trimmed_path: TEXT = if is_dir_entry then ex_slice(raw_path, 0, ex_len(raw_path) - 1) else raw_path
+    imm raw_name = ex_basename(trimmed_path)
+    mut glyph: TEXT = "·"
+    if is_dir_entry:
+        glyph = "▸"
+    mut label: TEXT = f" {glyph} {raw_name}"
     if ex_len(label) > w:
         label = ex_slice(label, 0, w)
-    imm sp = ex_spaces(w - ex_len(label))
+    imm display_w = ex_len(label) - 1
+    mut pad: NUMBER = w - display_w
+    if pad < 0:
+        pad = 0
+    imm sp = ex_spaces(pad)
     if ex_eq(item_idx, ex.selected):
         return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;24;1;38;5;255m{label}{sp}\x1b[0m"
+    if glyph == "▸":
+        return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234;1;38;5;73m{label}{sp}\x1b[0m"
     return f"\x1b[38;5;238m│\x1b[0m\x1b[48;5;234;38;5;250m{label}{sp}\x1b[0m"
 
 # Renders a single row with the default "EXPLORER" header title.

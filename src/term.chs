@@ -51,6 +51,7 @@ pub enum KeyKind:
     PageUp
     PageDown
     MouseClick
+    MouseDrag
     ScrollUp
     ScrollDown
     PrevTab
@@ -294,6 +295,8 @@ task decode_mouse_press(btn: NUMBER, col: NUMBER, row: NUMBER) -> KeyEvent:
         return KeyEvent(kind: KeyKind.ScrollUp, code: 0, ch: "")
     if btn > 64.5 and btn < 65.5:
         return KeyEvent(kind: KeyKind.ScrollDown, code: 0, ch: "")
+    if btn > 31.5 and btn < 32.5:
+        return KeyEvent(kind: KeyKind.MouseDrag, code: row * 10000 + col, ch: "")
     if btn < 0.5:
         return KeyEvent(kind: KeyKind.MouseClick, code: row * 10000 + col, ch: "")
     return KeyEvent(kind: KeyKind.None, code: 0, ch: "")
