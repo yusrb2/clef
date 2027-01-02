@@ -223,3 +223,18 @@ test "line-offset index stays consistent after newline, delete, and undo/redo":
     assert_eq(count of off3, 3)
     assert_eq(buffer.buffer_offset_for_row(off3, 1), 3)
     assert_eq(buffer.buffer_offset_for_row(off3, 2), 7)
+
+test "undo coalesces adjacent word typing into a single step":
+    imm b0 = buffer.buffer_empty()
+    imm r1 = buffer.buffer_insert_char(b0, 0, 0, "h")
+    imm r2 = buffer.buffer_insert_char(r1.buf, r1.row, r1.col, "i")
+    imm r3 = buffer.buffer_insert_char(r2.buf, r2.row, r2.col, " ")
+    imm r4 = buffer.buffer_insert_char(r3.buf, r3.row, r3.col, "y")
+    imm r5 = buffer.buffer_insert_char(r4.buf, r4.row, r4.col, "o")
+    assert_eq(buffer.buffer_to_text(r5.buf), "hi yo")
+    imm u1 = buffer.buffer_undo(r5.buf, r5.row, r5.col)
+    assert_eq(buffer.buffer_to_text(u1.buf), "hi ")
+    imm u2 = buffer.buffer_undo(u1.buf, u1.row, u1.col)
+    assert_eq(buffer.buffer_to_text(u2.buf), "hi")
+    imm u3 = buffer.buffer_undo(u2.buf, u2.row, u2.col)
+    assert_eq(buffer.buffer_to_text(u3.buf), "")

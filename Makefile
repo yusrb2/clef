@@ -26,7 +26,7 @@ ST_TEST := tests/stress_test.chs
 EMIT_C := $(BUILD_DIR)/clef.c
 SHIM_C := src/term_posix.c
 
-.PHONY: all check test fmt-check build clean
+.PHONY: all check test test-pty fmt-check build clean
 
 all: build
 
@@ -55,6 +55,9 @@ test:
 	$(CHANT) test $(GR_TEST)
 	$(CHANT) test $(RV_TEST)
 	$(CHANT) test $(ST_TEST)
+
+test-pty: build
+	python3 tests/pty_test.py
 
 build:
 	@mkdir -p $(BUILD_DIR)

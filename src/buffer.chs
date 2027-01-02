@@ -7,6 +7,7 @@ const SRC_ADD: NUMBER = 1
 
 const OP_INSERT: NUMBER = 0
 const OP_DELETE: NUMBER = 1
+const MAX_UNDO_OPS: NUMBER = 500
 
 # A single edit operation entry decoded from the undo/redo SoA logs.
 pub record EditOp:
@@ -600,13 +601,98 @@ task offset_to_col(full: TEXT, offset: NUMBER) -> NUMBER:
         i += 1
     return lim - (last_nl + 1)
 
-# Records an edit op onto `undo_*` and clears `redo_*`.
+# Returns a copy of `xs` with the first element removed (used for undo ring cap).
+task drop_first_num(xs: LIST<NUMBER>) -> LIST<NUMBER>:
+    mut out: LIST<NUMBER> = []
+    mut idx: NUMBER = 0
+    for item in xs:
+        if idx > 0:
+            add item to out
+        idx += 1
+    return out
+
+# Returns a copy of `xs` with the first element removed (used for undo ring cap).
+task drop_first_text(xs: LIST<TEXT>) -> LIST<TEXT>:
+    mut out: LIST<TEXT> = []
+    mut idx: NUMBER = 0
+    for item in xs:
+        if idx > 0:
+            add item to out
+        idx += 1
+    return out
+
+# Returns true if `b` is an ASCII word byte (A-Z, a-z, 0-9, or '_').
+task is_word_byte(b: NUMBER) -> FLAG:
+    if b >= 48 and b <= 57:
+        return true
+    if b >= 65 and b <= 90:
+        return true
+    if b >= 97 and b <= 122:
+        return true
+    return b > 94.5 and b < 95.5
+
+# Returns true if `op` can be coalesced into the previous undo insert entry.
+task can_coalesce_insert(last_kind: NUMBER, last_pos: NUMBER, last_text: TEXT, op: EditOp) -> FLAG:
+    if not num_eq(last_kind, OP_INSERT) or not num_eq(op.kind, OP_INSERT):
+        return false
+    if not num_eq(text_len(op.text), 1):
+        return false
+    imm llen = text_len(last_text)
+    if llen <= 0 or llen >= 64:
+        return false
+    if not num_eq(last_pos + llen, op.pos):
+        return false
+    return is_word_byte(byte_at(op.text, 0)) and is_word_byte(byte_at(last_text, llen - 1))
+
+# Records an edit op onto `undo_*` (coalescing adjacent word typing and capping depth) and clears `redo_*`.
 task push_undo_op(buf: TextBuffer, op: EditOp) -> TextBuffer:
     imm empty_rk: LIST<NUMBER> = []
     imm empty_rp: LIST<NUMBER> = []
     imm empty_rt: LIST<TEXT> = []
     imm empty_rr: LIST<NUMBER> = []
     imm empty_rc: LIST<NUMBER> = []
+    imm uk = buf.undo_kind
+    imm up = buf.undo_pos
+    imm ut = buf.undo_text
+    imm ur = buf.undo_row
+    imm uc = buf.undo_col
+    imm n = count of uk
+    if n > 0:
+        imm last_kind = num_at(uk, n - 1)
+        imm last_pos = num_at(up, n - 1)
+        imm last_text = text_at(ut, n - 1)
+        if can_coalesce_insert(last_kind, last_pos, last_text, op):
+            imm merged: TEXT = f"{last_text}{op.text}"
+            return TextBuffer(
+                original: buf.original,
+                add_buf: buf.add_buf,
+                piece_src: buf.piece_src,
+                piece_start: buf.piece_start,
+                piece_len: buf.piece_len,
+                path: buf.path,
+                dirty: buf.dirty,
+                undo_kind: uk,
+                undo_pos: up,
+                undo_text: push_text(pop_text(ut), merged),
+                undo_row: ur,
+                undo_col: uc,
+                redo_kind: empty_rk,
+                redo_pos: empty_rp,
+                redo_text: empty_rt,
+                redo_row: empty_rr,
+                redo_col: empty_rc,
+            )
+    mut base_uk = uk
+    mut base_up = up
+    mut base_ut = ut
+    mut base_ur = ur
+    mut base_uc = uc
+    if n >= MAX_UNDO_OPS:
+        base_uk = drop_first_num(uk)
+        base_up = drop_first_num(up)
+        base_ut = drop_first_text(ut)
+        base_ur = drop_first_num(ur)
+        base_uc = drop_first_num(uc)
     return TextBuffer(
         original: buf.original,
         add_buf: buf.add_buf,
@@ -615,11 +701,11 @@ task push_undo_op(buf: TextBuffer, op: EditOp) -> TextBuffer:
         piece_len: buf.piece_len,
         path: buf.path,
         dirty: buf.dirty,
-        undo_kind: push_num(buf.undo_kind, op.kind),
-        undo_pos: push_num(buf.undo_pos, op.pos),
-        undo_text: push_text(buf.undo_text, op.text),
-        undo_row: push_num(buf.undo_row, op.row),
-        undo_col: push_num(buf.undo_col, op.col),
+        undo_kind: push_num(base_uk, op.kind),
+        undo_pos: push_num(base_up, op.pos),
+        undo_text: push_text(base_ut, op.text),
+        undo_row: push_num(base_ur, op.row),
+        undo_col: push_num(base_uc, op.col),
         redo_kind: empty_rk,
         redo_pos: empty_rp,
         redo_text: empty_rt,

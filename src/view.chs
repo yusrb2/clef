@@ -44,6 +44,8 @@ pub record UiOpts:
     color_column: NUMBER
     format_on_save: FLAG
     sidebar_width: NUMBER
+    auto_pair: FLAG
+    auto_indent: FLAG
 
 # Grouped Fase 5 Micro-IDE state.
 pub record IdeState:
@@ -119,6 +121,8 @@ task load_ui_opts() -> UiOpts:
         color_column: c.color_column,
         format_on_save: c.format_on_save,
         sidebar_width: c.sidebar_width,
+        auto_pair: c.auto_pair,
+        auto_indent: c.auto_indent,
     )
 
 # Creates default Fase 4 extras for a buffer.
@@ -1299,19 +1303,19 @@ task submit_palette_cmd(st: EditorState) -> EditorState:
 
 task toggle_gutter_cmd(st: EditorState) -> EditorState:
     imm o = st.opts
-    imm next_opts = UiOpts(show_gutter: not o.show_gutter, wrap_lines: o.wrap_lines, crlf_mode: o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column, format_on_save: o.format_on_save, sidebar_width: o.sidebar_width)
+    imm next_opts = UiOpts(show_gutter: not o.show_gutter, wrap_lines: o.wrap_lines, crlf_mode: o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column, format_on_save: o.format_on_save, sidebar_width: o.sidebar_width, auto_pair: o.auto_pair, auto_indent: o.auto_indent)
     imm msg: TEXT = if next_opts.show_gutter then "Line numbers ON" else "Line numbers OFF"
     return with_opts_and_close(st, next_opts, msg)
 
 task toggle_wrap_cmd(st: EditorState) -> EditorState:
     imm o = st.opts
-    imm next_opts = UiOpts(show_gutter: o.show_gutter, wrap_lines: not o.wrap_lines, crlf_mode: o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column, format_on_save: o.format_on_save, sidebar_width: o.sidebar_width)
+    imm next_opts = UiOpts(show_gutter: o.show_gutter, wrap_lines: not o.wrap_lines, crlf_mode: o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column, format_on_save: o.format_on_save, sidebar_width: o.sidebar_width, auto_pair: o.auto_pair, auto_indent: o.auto_indent)
     imm msg: TEXT = if next_opts.wrap_lines then "Wrap ON" else "Wrap OFF"
     return with_opts_and_close(st, next_opts, msg)
 
 task toggle_crlf_cmd(st: EditorState) -> EditorState:
     imm o = st.opts
-    imm next_opts = UiOpts(show_gutter: o.show_gutter, wrap_lines: o.wrap_lines, crlf_mode: not o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column, format_on_save: o.format_on_save, sidebar_width: o.sidebar_width)
+    imm next_opts = UiOpts(show_gutter: o.show_gutter, wrap_lines: o.wrap_lines, crlf_mode: not o.crlf_mode, tab_width: o.tab_width, color_column: o.color_column, format_on_save: o.format_on_save, sidebar_width: o.sidebar_width, auto_pair: o.auto_pair, auto_indent: o.auto_indent)
     imm msg: TEXT = if next_opts.crlf_mode then "Line ending: CRLF" else "Line ending: LF"
     return with_opts_and_close(st, next_opts, msg)
 
@@ -2270,22 +2274,24 @@ task handle_char(st: EditorState, ch: TEXT) -> EditorState:
     if e.read_only:
         return ro_blocked(st)
     imm b = st.buf
-    imm line = buffer.buffer_line_at(b, st.row)
-    # Overtype closing delimiter if already right after the cursor.
-    if eu.is_closing_delim(ch) and buffer.text_slice(line, st.col, st.col + 1) == ch:
-        return move_cursor(st, st.row, st.col + 1)
-    # Auto-pair / surround selection for opening delimiters.
-    imm closer = eu.closing_pair_for(ch)
-    if closer != "" and selmod.sel_has_range(e.sel):
-        imm norm = selmod.sel_normalize(e.sel)
-        imm inner = buffer.buffer_extract_range(b, norm.start_row, norm.start_col, norm.end_row, norm.end_col)
-        imm wrapped: TEXT = f"{ch}{inner}{closer}"
-        imm del_res = buffer.buffer_delete_range(b, norm.start_row, norm.start_col, norm.end_row, norm.end_col)
-        return apply_edit(st, buffer.buffer_insert_char(del_res.buf, del_res.row, del_res.col, wrapped), "")
-    if closer != "":
-        imm pair_txt: TEXT = f"{ch}{closer}"
-        imm res = buffer.buffer_insert_char(b, st.row, st.col, pair_txt)
-        return apply_edit(st, buffer.EditResult(buf: res.buf, row: res.row, col: res.col - 1), "")
+    imm o = st.opts
+    if o.auto_pair:
+        imm line = buffer.buffer_line_at(b, st.row)
+        # Overtype closing delimiter if already right after the cursor.
+        if eu.is_closing_delim(ch) and buffer.text_slice(line, st.col, st.col + 1) == ch:
+            return move_cursor(st, st.row, st.col + 1)
+        # Auto-pair / surround selection for opening delimiters.
+        imm closer = eu.closing_pair_for(ch)
+        if closer != "" and selmod.sel_has_range(e.sel):
+            imm norm = selmod.sel_normalize(e.sel)
+            imm inner = buffer.buffer_extract_range(b, norm.start_row, norm.start_col, norm.end_row, norm.end_col)
+            imm wrapped: TEXT = f"{ch}{inner}{closer}"
+            imm del_res = buffer.buffer_delete_range(b, norm.start_row, norm.start_col, norm.end_row, norm.end_col)
+            return apply_edit(st, buffer.buffer_insert_char(del_res.buf, del_res.row, del_res.col, wrapped), "")
+        if closer != "":
+            imm pair_txt: TEXT = f"{ch}{closer}"
+            imm res = buffer.buffer_insert_char(b, st.row, st.col, pair_txt)
+            return apply_edit(st, buffer.EditResult(buf: res.buf, row: res.row, col: res.col - 1), "")
     return apply_edit(st, buffer.buffer_insert_char(b, st.row, st.col, ch), "")
 
 # Runs project-wide grep and populates the Quickfix panel.
@@ -2431,6 +2437,9 @@ task handle_auto_indent_enter(st: EditorState) -> EditorState:
     imm e = st.ext
     if e.read_only:
         return ro_blocked(st)
+    imm o = st.opts
+    if not o.auto_indent:
+        return apply_edit(st, buffer.buffer_insert_newline(st.buf, st.row, st.col), "")
     imm cur_line = buffer.buffer_line_at(st.buf, st.row)
     imm indent = eu.leading_indent(cur_line)
     imm payload: TEXT = f"\n{indent}"
