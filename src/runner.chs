@@ -35,21 +35,30 @@ task rn_text_at(xs: LIST<TEXT>, target: NUMBER) -> TEXT:
         idx += 1
     return ""
 
+# Splits stdout/stderr text cleanly, stripping '\r' and blank leading lines.
 task rn_split_lines(raw: TEXT) -> LIST<TEXT>:
     mut out: LIST<TEXT> = []
     imm n = rn_len(raw)
     mut start: NUMBER = 0
     mut i: NUMBER = 0
     while i < n:
-        if rn_slice(raw, i, i + 1) == "\n":
-            add rn_slice(raw, start, i) to out
+        imm ch = rn_slice(raw, i, i + 1)
+        if ch == "\n":
+            imm line = rn_slice(raw, start, i)
+            out = rn_push_line(out, line)
             start = i + 1
         i += 1
     if start < n:
-        add rn_slice(raw, start, n) to out
+        out = rn_push_line(out, rn_slice(raw, start, n))
     if out is empty:
         add "(no output)" to out
     return out
+
+task rn_push_line(out: LIST<TEXT>, line: TEXT) -> LIST<TEXT>:
+    mut acc = out
+    if line != "" or (count of acc) > 0:
+        add line to acc
+    return acc
 
 pub task runner_empty() -> RunnerDrawer:
     imm ls: LIST<TEXT> = []
@@ -64,20 +73,24 @@ pub task runner_close(rd: RunnerDrawer) -> RunnerDrawer:
 pub task runner_height(rd: RunnerDrawer) -> NUMBER:
     if not rd.open:
         return 0
-    return 6
+    return 8
 
-# Runs `chant run <path>` (F5) via shell-free `capture exec`.
+# Runs `chant run <path>` (F5) with stderr redirected into stdout so errors never corrupt raw UI.
 pub task runner_run_file(path: TEXT) -> RunnerDrawer:
     if path == "":
         return RunnerDrawer(open: true, title: "Run", lines: rn_split_lines("Save file first."), scroll: 0)
-    capture exec ["chant", "run", path] = out or:
-        return RunnerDrawer(open: true, title: f"Run FAILED: {path}", lines: rn_split_lines(cmd_last_stderr()), scroll: 0)
+    capture exec ["sh", "-c", "chant run \"$1\" 2>&1", "--", path] = out or:
+        imm err_txt: TEXT = cmd_last_stderr()
+        imm body: TEXT = if err_txt != "" then err_txt else "Run failed — press Ctrl+B for diagnostics."
+        return RunnerDrawer(open: true, title: f"Run FAILED: {path}", lines: rn_split_lines(body), scroll: 0)
     return RunnerDrawer(open: true, title: f"Run OK: {path}", lines: rn_split_lines(out), scroll: 0)
 
-# Runs `make test` (F6) via shell-free `capture exec`.
+# Runs `make test` (F6) with stderr redirected into stdout so errors never corrupt raw UI.
 pub task runner_run_tests() -> RunnerDrawer:
-    capture exec ["make", "test"] = out or:
-        return RunnerDrawer(open: true, title: "Tests FAILED", lines: rn_split_lines(cmd_last_stderr()), scroll: 0)
+    capture exec ["sh", "-c", "make test 2>&1"] = out or:
+        imm err_txt: TEXT = cmd_last_stderr()
+        imm body: TEXT = if err_txt != "" then err_txt else "Tests failed."
+        return RunnerDrawer(open: true, title: "Tests FAILED", lines: rn_split_lines(body), scroll: 0)
     return RunnerDrawer(open: true, title: "Tests PASSED", lines: rn_split_lines(out), scroll: 0)
 
 task rn_spaces(n: NUMBER) -> TEXT:
@@ -88,24 +101,41 @@ task rn_spaces(n: NUMBER) -> TEXT:
         rem -= 1
     return out
 
-# Renders the bottom runner drawer (1 header row + 5 output rows).
+task rn_contains(hay: TEXT, needle: TEXT) -> FLAG:
+    imm hn = rn_len(hay)
+    imm nn = rn_len(needle)
+    if nn <= 0 or nn > hn:
+        return false
+    mut i: NUMBER = 0
+    while i + nn <= hn:
+        if rn_slice(hay, i, i + nn) == needle:
+            return true
+        i += 1
+    return false
+
+# Renders the bottom runner drawer (1 calm header row + 7 padded output rows).
 pub task render_runner_drawer(rd: RunnerDrawer, max_cols: NUMBER) -> TEXT:
     if not rd.open:
         return ""
-    mut hdr: TEXT = f" {rd.title} (Esc close) "
+    imm is_fail = rn_contains(rd.title, "FAILED")
+    imm hdr_clr: TEXT = if is_fail then "\x1b[48;5;52;1;38;5;224m" else "\x1b[48;5;24;1;38;5;153m"
+    imm accent_bar: TEXT = if is_fail then "\x1b[38;5;167m│\x1b[0m" else "\x1b[38;5;75m│\x1b[0m"
+    mut hdr: TEXT = f"  {rd.title}  ·  Esc close "
     if rn_len(hdr) > max_cols:
         hdr = rn_slice(hdr, 0, max_cols)
     imm hsp = rn_spaces(max_cols - rn_len(hdr))
-    mut out: TEXT = f"\x1b[7m{hdr}{hsp}\x1b[0m\x1b[K\r\n"
+    mut out: TEXT = f"{hdr_clr}{hdr}{hsp}\x1b[0m\x1b[K\r\n"
     imm ls = rd.lines
     imm total = count of ls
+    imm inner_w: NUMBER = if max_cols > 3 then max_cols - 3 else 1
     mut i: NUMBER = 0
-    while i < 5:
+    while i < 7:
         imm idx = rd.scroll + i
         mut body: TEXT = if idx < total then rn_text_at(ls, idx) else ""
-        if rn_len(body) > max_cols:
-            body = rn_slice(body, 0, max_cols)
-        imm sp = rn_spaces(max_cols - rn_len(body))
-        out = f"{out}\x1b[48;5;235m{body}{sp}\x1b[0m\x1b[K\r\n"
+        if rn_len(body) > inner_w:
+            body = rn_slice(body, 0, inner_w)
+        imm sp = rn_spaces(inner_w - rn_len(body))
+        imm txt_clr: TEXT = if is_fail and rn_contains(body, "Reason:") then "\x1b[48;5;235;38;5;224m" else "\x1b[48;5;235;38;5;252m"
+        out = f"{out}{accent_bar}\x1b[48;5;235m {txt_clr}{body}{sp} \x1b[0m\x1b[K\r\n"
         i += 1
     return out
