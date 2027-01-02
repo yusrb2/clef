@@ -1925,8 +1925,35 @@ task handle_prompt_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
         term.KeyKind.Up -> return move_palette_sel(st, -1)
         term.KeyKind.Down -> return move_palette_sel(st, 1)
         term.KeyKind.Backspace -> return prompt_backspace(st)
+        term.KeyKind.DeleteWordPrev -> return prompt_delete_word(st)
         term.KeyKind.Char -> return prompt_append(st, ev.ch)
         _ -> return st
+
+task prompt_delete_word(st: EditorState) -> EditorState:
+    imm n = buffer.text_len(st.prompt_input)
+    imm cut = eu.prev_word_col(st.prompt_input, n)
+    imm next_in: TEXT = if cut > 0 then buffer.text_slice(st.prompt_input, 0, cut) else ""
+    return EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: st.ext,
+        ide: st.ide,
+        row: st.row,
+        col: st.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: st.status_msg,
+        quit_warned: false,
+        should_quit: false,
+        prompt_mode: st.prompt_mode,
+        prompt_input: next_in,
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: 0,
+    )
 
 task prompt_backspace(st: EditorState) -> EditorState:
     imm n = buffer.text_len(st.prompt_input)

@@ -36,6 +36,7 @@ pub record TextBuffer:
     redo_text: LIST<TEXT>
     redo_row: LIST<NUMBER>
     redo_col: LIST<NUMBER>
+    cached_lines: NUMBER
 
 # Result of a forward text search within a buffer.
 pub record SearchHit:
@@ -174,6 +175,7 @@ task buffer_from_original(initial: TEXT, path: TEXT) -> TextBuffer:
         redo_text: empty_t2,
         redo_row: empty_n7,
         redo_col: empty_n8,
+        cached_lines: count_nl_in_range(initial, 0, text_len(initial)) + 1,
     )
 
 # Creates an empty untitled buffer.
@@ -207,6 +209,7 @@ pub task buffer_restore(content: TEXT, path: TEXT, is_dirty: FLAG) -> TextBuffer
         redo_text: base.redo_text,
         redo_row: base.redo_row,
         redo_col: base.redo_col,
+        cached_lines: base.cached_lines,
     )
 
 # Returns a copy of `buf` with an updated file path (preserves pieces and history).
@@ -229,6 +232,7 @@ pub task buffer_with_path(buf: TextBuffer, new_path: TEXT) -> TextBuffer:
         redo_text: buf.redo_text,
         redo_row: buf.redo_row,
         redo_col: buf.redo_col,
+        cached_lines: buf.cached_lines,
     )
 
 # Loads a file from disk into a Piece Table TextBuffer (single O(N) read).
@@ -338,6 +342,7 @@ task apply_piece_insert(buf: TextBuffer, pos: NUMBER, text: TEXT) -> TextBuffer:
         redo_text: buf.redo_text,
         redo_row: buf.redo_row,
         redo_col: buf.redo_col,
+        cached_lines: buf.cached_lines + count_nl_in_range(text, 0, ins_len),
     )
 
 # Deletes `del_len` bytes starting at byte offset `pos` in the Piece Table (without touching logs).
@@ -395,6 +400,7 @@ task apply_piece_delete(buf: TextBuffer, pos: NUMBER, del_len: NUMBER) -> TextBu
         redo_text: buf.redo_text,
         redo_row: buf.redo_row,
         redo_col: buf.redo_col,
+        cached_lines: count_pieces_lines(buf.original, buf.add_buf, o_src, o_start, o_len),
     )
 
 # Splits `text` on '\n' into a LIST<TEXT> (O(N) using byte_at, zero strlen inside loop).
@@ -451,19 +457,20 @@ task count_nl_in_range(s: TEXT, start: NUMBER, plen: NUMBER) -> NUMBER:
         j += 1
     return found
 
-# Returns the total number of lines by scanning Piece Table descriptors directly (zero alloc).
-pub task buffer_line_count(buf: TextBuffer) -> NUMBER:
-    imm p_src = buf.piece_src
-    imm p_start = buf.piece_start
-    imm p_len = buf.piece_len
+# Counts total lines across Piece Table descriptors (used on delete).
+task count_pieces_lines(orig: TEXT, add_b: TEXT, p_src: LIST<NUMBER>, p_start: LIST<NUMBER>, p_len: LIST<NUMBER>) -> NUMBER:
     imm n = count of p_src
     mut lines: NUMBER = 1
     mut i: NUMBER = 0
     while i < n:
-        imm s = if num_eq(num_at(p_src, i), SRC_ORIGINAL) then buf.original else buf.add_buf
+        imm s = if num_eq(num_at(p_src, i), SRC_ORIGINAL) then orig else add_b
         lines += count_nl_in_range(s, num_at(p_start, i), num_at(p_len, i))
         i += 1
     return lines
+
+# Returns the total number of lines in O(1) using the cached line count.
+pub task buffer_line_count(buf: TextBuffer) -> NUMBER:
+    return buf.cached_lines
 
 record RangeScanState:
     out: LIST<TEXT>
@@ -739,6 +746,7 @@ task push_undo_op(buf: TextBuffer, op: EditOp) -> TextBuffer:
                 redo_text: empty_rt,
                 redo_row: empty_rr,
                 redo_col: empty_rc,
+                cached_lines: buf.cached_lines,
             )
     mut base_uk = uk
     mut base_up = up
@@ -769,6 +777,7 @@ task push_undo_op(buf: TextBuffer, op: EditOp) -> TextBuffer:
         redo_text: empty_rt,
         redo_row: empty_rr,
         redo_col: empty_rc,
+        cached_lines: buf.cached_lines,
     )
 
 # Returns true if there is at least one operation available to undo.
@@ -810,6 +819,7 @@ pub task buffer_save(buf: TextBuffer) -> TextBuffer:
         redo_text: buf.redo_text,
         redo_row: buf.redo_row,
         redo_col: buf.redo_col,
+        cached_lines: buf.cached_lines,
     )
 
 # Inserts `text` at byte offset `pos`, records the operation for undo, and computes new cursor.
@@ -983,6 +993,7 @@ pub task buffer_undo(buf: TextBuffer, row: NUMBER, col: NUMBER) -> EditResult:
         redo_text: push_text(buf.redo_text, txt),
         redo_row: push_num(buf.redo_row, op_row),
         redo_col: push_num(buf.redo_col, op_col),
+        cached_lines: reverted.cached_lines,
     )
     return EditResult(buf: final_buf, row: op_row, col: op_col)
 
@@ -1017,6 +1028,7 @@ pub task buffer_redo(buf: TextBuffer, row: NUMBER, col: NUMBER) -> EditResult:
         redo_text: pop_text(buf.redo_text),
         redo_row: pop_num(buf.redo_row),
         redo_col: pop_num(buf.redo_col),
+        cached_lines: reapplied.cached_lines,
     )
     imm full = buffer_to_text(final_buf)
     return EditResult(buf: final_buf, row: offset_to_row(full, next_pos), col: offset_to_col(full, next_pos))
