@@ -753,6 +753,22 @@ task render_active_palette(st: EditorState) -> TEXT:
         return pal.render_palette_overlay(pal.PaletteMode.Commands, "complete", d.comp_items, d.comp_sel, st.cols)
     return ""
 
+# Returns ANSI cursor placement at the end of the active bottom-bar prompt (or "" if none).
+task prompt_cursor_seq(st: EditorState) -> TEXT:
+    mut prefix: TEXT = ""
+    match st.prompt_mode:
+        PromptMode.GotoLine -> prefix = " Go to line: "
+        PromptMode.Find -> prefix = " Find: "
+        PromptMode.ProjectGrep -> prefix = " Grep (.chs): "
+        PromptMode.SaveAs -> prefix = " Save as: "
+        PromptMode.ReplaceQuery -> prefix = " Replace find: "
+        PromptMode.ReplaceWith -> prefix = f" Replace '{st.last_query}' with: "
+        PromptMode.RenameSymbol -> prefix = f" Rename '{st.last_query}' -> "
+        PromptMode.OpenFolder -> prefix = " Open folder: "
+        _ -> return ""
+    imm pcol = buffer.clamp_num(buffer.text_len(prefix) + buffer.text_len(st.prompt_input) + 1, 1, st.cols)
+    return f"\x1b[{st.rows};{pcol}H\x1b[?25h"
+
 # Renders the entire screen in ONE pass over `buffer_all_lines` with synchronized output.
 pub task render_frame(st: EditorState) -> TEXT:
     imm vrows = text_rows(st)
@@ -760,7 +776,8 @@ pub task render_frame(st: EditorState) -> TEXT:
         imm welcome = render_welcome_banner(st, 1, "", vrows, 0)
         imm overlay = render_active_palette(st)
         imm bar = render_status_bar(st, "")
-        return f"\x1b[?2026h\x1b[?25l\x1b[2J\x1b[H{welcome}{overlay}\x1b[{st.rows};1H{bar}\x1b[K\x1b[?2026l"
+        imm pcur = prompt_cursor_seq(st)
+        return f"\x1b[?2026h\x1b[?25l\x1b[2J\x1b[H{welcome}{overlay}\x1b[{st.rows};1H{bar}\x1b[K{pcur}\x1b[?2026l"
 
     imm b = st.buf
     imm lines = buffer.buffer_all_lines(b)
@@ -810,7 +827,9 @@ pub task render_frame(st: EditorState) -> TEXT:
     imm overlay = render_active_palette(st)
     imm cur_r: NUMBER = (st.row - st.row_offset) + top_offset
     imm cur_c: NUMBER = gw + (st.col - st.col_offset) + 1
-    frame = f"{frame}{qf_txt}{rn_txt}{bar}\x1b[K{sb_overlay}{div}{overlay}\x1b[{cur_r};{cur_c}H\x1b[?25h\x1b[?2026l"
+    imm pcur = prompt_cursor_seq(st)
+    imm cur_seq: TEXT = if pcur != "" then pcur else f"\x1b[{cur_r};{cur_c}H\x1b[?25h"
+    frame = f"{frame}{qf_txt}{rn_txt}{bar}\x1b[K{sb_overlay}{div}{overlay}{cur_seq}\x1b[?2026l"
     return frame
 
 # Syncs active tab metadata and renders the tabline (only called when >1 tab is open).
@@ -1533,8 +1552,10 @@ task handle_new_file(st: EditorState) -> EditorState:
         pal_sel: 0,
     )
 
-# Navigates the F1 Help cheatsheet overlay with Up/Down arrows and closes on Esc/Enter/F1/q.
+# Navigates the F1 Help cheatsheet overlay with Up/Down arrows and closes on Esc/Enter/F1/q/click.
 task handle_help_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
+    if ev.kind == term.KeyKind.MouseClick:
+        return handle_mouse_click(cancel_prompt(st), ev.code)
     if ev.kind == term.KeyKind.Up:
         mut next_sel: NUMBER = st.pal_sel - 1
         if next_sel < 0:
@@ -1545,7 +1566,7 @@ task handle_help_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
         if next_sel > 9:
             next_sel = 0
         return with_help_sel(st, next_sel)
-    if ev.kind == term.KeyKind.Esc or ev.kind == term.KeyKind.Enter or ev.kind == term.KeyKind.Help or ev.kind == term.KeyKind.CtrlC:
+    if ev.kind == term.KeyKind.Esc or ev.kind == term.KeyKind.Enter or ev.kind == term.KeyKind.Help or ev.kind == term.KeyKind.CtrlC or ev.kind == term.KeyKind.CtrlQ:
         return cancel_prompt(st)
     if ev.kind == term.KeyKind.Char and ev.ch == "q":
         return cancel_prompt(st)
@@ -1722,7 +1743,9 @@ task submit_replace_with(st: EditorState) -> EditorState:
     ))
 
 task handle_replace_confirm_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
-    if ev.kind == term.KeyKind.Esc or ev.kind == term.KeyKind.CtrlC:
+    if ev.kind == term.KeyKind.MouseClick:
+        return handle_mouse_click(cancel_prompt(st), ev.code)
+    if ev.kind == term.KeyKind.Esc or ev.kind == term.KeyKind.CtrlC or ev.kind == term.KeyKind.CtrlQ:
         return EditorState(
             buf: st.buf,
             tabbar: st.tabbar,
@@ -1896,6 +1919,8 @@ task handle_prompt_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
     match ev.kind:
         term.KeyKind.Esc -> return cancel_prompt(st)
         term.KeyKind.CtrlC -> return cancel_prompt(st)
+        term.KeyKind.CtrlQ -> return cancel_prompt(st)
+        term.KeyKind.MouseClick -> return handle_mouse_click(cancel_prompt(st), ev.code)
         term.KeyKind.Enter -> return submit_prompt(st)
         term.KeyKind.Up -> return move_palette_sel(st, -1)
         term.KeyKind.Down -> return move_palette_sel(st, 1)
