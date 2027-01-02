@@ -49,32 +49,43 @@ task ex_skip(p: TEXT) -> FLAG:
         return true
     return false
 
-task ex_push_if_visible(xs: LIST<TEXT>, raw: TEXT) -> LIST<TEXT>:
-    if raw == "" or ex_skip(raw):
-        return xs
-    imm clean: TEXT = if raw starts with "./" then ex_slice(raw, 2, ex_len(raw)) else raw
-    mut out: LIST<TEXT> = []
-    for item in xs:
-        add item to out
-    add clean to out
-    return out
+# Returns true if byte `b` is ASCII '\n' (10).
+task ex_is_nl(b: NUMBER) -> FLAG:
+    return b > 9.5 and b < 10.5
 
-# Scans files under `root_dir` using shell-free `capture exec ["find", ...]`.
+# Finds the index of the next '\n' at or after `from`, or `n` if none.
+task ex_next_nl(sl: SLICE, from: NUMBER, n: NUMBER) -> NUMBER:
+    mut j: NUMBER = from
+    while j < n:
+        if ex_is_nl(byte_at(sl, j)):
+            return j
+        j += 1
+    return n
+
+# Returns true when a path returned by `find` should be displayed in the sidebar.
+task ex_is_visible(raw: TEXT) -> FLAG:
+    if raw == "" or ex_skip(raw):
+        return false
+    return true
+
+# Scans files under `root_dir` in O(N), pruning hidden/heavy dirs and capping at 300 entries.
 pub task explorer_scan_dir(root_dir: TEXT) -> LIST<TEXT>:
     imm dir: TEXT = if root_dir == "" then "." else root_dir
     mut out: LIST<TEXT> = []
-    capture exec ["find", dir, "-maxdepth", "3", "-type", "f"] = raw or:
+    capture exec ["find", dir, "-maxdepth", "3", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", "-o", "-name", "target", "-o", "-name", "build", ")", "-prune", "-o", "-type", "f", "-print"] = raw or:
         return out
     imm n = ex_len(raw)
+    imm sl = raw[0..]
     mut start: NUMBER = 0
-    mut i: NUMBER = 0
-    while i < n:
-        if ex_slice(raw, i, i + 1) == "\n":
-            out = ex_push_if_visible(out, ex_slice(raw, start, i))
-            start = i + 1
-        i += 1
-    if start < n:
-        out = ex_push_if_visible(out, ex_slice(raw, start, n))
+    mut added: NUMBER = 0
+    while start < n and added < 300:
+        imm nl = ex_next_nl(sl, start, n)
+        imm line = ex_slice(raw, start, nl)
+        if ex_is_visible(line):
+            imm clean: TEXT = if line starts with "./" then ex_slice(line, 2, ex_len(line)) else line
+            add clean to out
+            added += 1
+        start = nl + 1
     return out
 
 # Scans project files in current directory (`.`).

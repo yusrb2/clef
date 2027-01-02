@@ -18,29 +18,40 @@ task gr_slice(s: TEXT, start: NUMBER, end: NUMBER) -> TEXT:
     imm out: TEXT = f"{s[lo..hi]}"
     return out
 
+# Returns true if byte `b` is ASCII '\n' (10).
+task gr_is_nl(b: NUMBER) -> FLAG:
+    return b > 9.5 and b < 10.5
+
+# Finds the index of the next '\n' at or after `from`, or `n` if none.
+task gr_next_nl(sl: SLICE, from: NUMBER, n: NUMBER) -> NUMBER:
+    mut j: NUMBER = from
+    while j < n:
+        if gr_is_nl(byte_at(sl, j)):
+            return j
+        j += 1
+    return n
+
 # Runs project-wide search for `query` across `*.chs` files via shell-free `capture exec`.
-# Returns raw `path:line:text` lines separated by '\n'.
+# Returns raw `path:line:text` lines separated by '\n', excluding heavy/hidden dirs.
 pub task grep_project_raw(query: TEXT) -> TEXT:
     if query == "":
         return ""
-    capture exec ["grep", "-rn", "--include=*.chs", query, "."] = out or:
+    capture exec ["grep", "-rn", "--exclude-dir=.git", "--exclude-dir=.cache", "--exclude-dir=.local", "--exclude-dir=build", "--exclude-dir=target", "--exclude-dir=node_modules", "--include=*.chs", query, "."] = out or:
         return ""
     return out
 
 # Normalizes grep output (`./src/a.chs:12:foo`) into `src/a.chs:12:1:foo` for Quickfix parsing.
 pub task grep_to_quickfix_text(raw: TEXT) -> TEXT:
     imm n = gr_len(raw)
+    imm sl = raw[0..]
     mut out: TEXT = ""
     mut start: NUMBER = 0
-    mut i: NUMBER = 0
-    while i < n:
-        imm ch = gr_slice(raw, i, i + 1)
-        if ch == "\n":
-            out = append_grep_line(out, gr_slice(raw, start, i))
-            start = i + 1
-        i += 1
-    if start < n:
-        out = append_grep_line(out, gr_slice(raw, start, n))
+    mut added: NUMBER = 0
+    while start < n and added < 200:
+        imm nl = gr_next_nl(sl, start, n)
+        out = append_grep_line(out, gr_slice(raw, start, nl))
+        start = nl + 1
+        added += 1
     return out
 
 task append_grep_line(acc: TEXT, raw_line: TEXT) -> TEXT:
