@@ -299,6 +299,8 @@ task parse_csi_1() -> KeyEvent:
     imm b3 = read_raw_byte()
     if b3 == 126:
         return KeyEvent(kind: KeyKind.Home, code: 0, ch: "")
+    if b3 == 49:
+        return parse_tilde_key(KeyKind.Help)
     if b3 == 53:
         return parse_tilde_key(KeyKind.RunF5)
     if b3 == 55:

@@ -459,13 +459,12 @@ task handle_mouse_click(st: EditorState, packed: NUMBER) -> EditorState:
     imm d = st.ide
     imm ex = d.explorer
     imm show_sidebar = ex.open and exmod.explorer_fits_terminal(st.cols)
-    imm sb_w: NUMBER = if show_sidebar then o.sidebar_width + 1 else 0
-    if show_sidebar and click_col <= o.sidebar_width:
+    if show_sidebar and click_col > st.cols - o.sidebar_width - 1:
         return open_sidebar_file_at(st, click_row - top_offset - 1)
     imm total = buffer.buffer_line_count(st.buf)
     imm gw: NUMBER = if o.show_gutter then gutter_width(total) + 1 else 0
     imm target_r = st.row_offset + (click_row - top_offset)
-    mut target_c: NUMBER = st.col_offset + (click_col - sb_w - gw - 1)
+    mut target_c: NUMBER = st.col_offset + (click_col - gw - 1)
     if target_c < 0:
         target_c = 0
     return move_cursor(st, target_r, target_c)
@@ -610,7 +609,7 @@ task format_diag_marker(mark: TEXT) -> TEXT:
     return " "
 
 # Renders the Help overlay cheatsheet when `prompt_mode == Help`.
-task render_help_overlay(cols: NUMBER) -> TEXT:
+task render_help_overlay(cols: NUMBER, sel: NUMBER) -> TEXT:
     mut lines: LIST<TEXT> = []
     add "Ctrl+E   Toggle Explorer   Alt+P    Command Palette" to lines
     add "Ctrl+P   Quick Open File   Alt+P    Open Folder..." to lines
@@ -622,7 +621,7 @@ task render_help_overlay(cols: NUMBER) -> TEXT:
     add "Ctrl+F   Find  Ctrl+H Replace  Ctrl+G Go to line" to lines
     add "F12/Alt+. Def   S-F12 Refs   F2 Rename   Alt+K Info" to lines
     add "Ctrl+B   Check  F8/S-F8 Err  F5 Run  F6 Test  Ctrl+` Log" to lines
-    return pal.render_palette_overlay(pal.PaletteMode.Commands, "clef v1.0.0 — Keybindings & Commands", lines, 0, cols)
+    return pal.render_palette_overlay(pal.PaletteMode.Commands, "clef v1.0.0 — Keybindings & Commands", lines, sel, cols)
 
 # Exact integer floor(x / 2) so ANSI cursor coordinates never emit ".5".
 task int_half_floor(x: NUMBER) -> NUMBER:
@@ -672,7 +671,7 @@ task render_welcome_banner(st: EditorState, total: NUMBER, first_line: TEXT, vro
 # Renders the floating command palette, outline, help, or autocomplete popup overlay.
 task render_active_palette(st: EditorState) -> TEXT:
     if st.prompt_mode == PromptMode.Help:
-        return render_help_overlay(st.cols)
+        return render_help_overlay(st.cols, st.pal_sel)
     if st.prompt_mode == PromptMode.PaletteFiles:
         imm filtered = pal.palette_filter(st.pal_items, st.prompt_input)
         return pal.render_palette_overlay(pal.PaletteMode.Files, st.prompt_input, filtered, st.pal_sel, st.cols)
@@ -720,10 +719,19 @@ pub task render_frame(st: EditorState) -> TEXT:
     mut y: NUMBER = 0
     while y < vrows:
         imm file_row = st.row_offset + y
-        imm ex_txt: TEXT = if show_sidebar then exmod.explorer_render_row(ex, y, sb_w) else ""
         imm row_txt = format_viewport_row(st, lines, file_row, total, digits, vcols, use_hl, o.show_gutter, has_qf)
-        frame = f"{frame}{ex_txt}{row_txt}"
+        frame = f"{frame}{row_txt}"
         y += 1
+
+    mut sb_overlay: TEXT = ""
+    if show_sidebar:
+        imm sb_col = st.cols - sb_w
+        mut sy: NUMBER = 0
+        while sy < vrows:
+            imm ex_row = exmod.explorer_render_row(ex, sy, sb_w)
+            imm screen_r = top_offset + sy
+            sb_overlay = f"{sb_overlay}\x1b[{screen_r};{sb_col}H{ex_row}"
+            sy += 1
 
     imm qf_txt = qfmod.render_quickfix_panel(e.qf, st.cols)
     imm rn_txt = rnmod.render_runner_drawer(d.runner, st.cols)
@@ -731,8 +739,8 @@ pub task render_frame(st: EditorState) -> TEXT:
     imm div = render_split_divider(st, top_offset, vrows)
     imm overlay = render_active_palette(st)
     imm cur_r: NUMBER = (st.row - st.row_offset) + top_offset
-    imm cur_c: NUMBER = sidebar_w + gw + (st.col - st.col_offset) + 1
-    frame = f"{frame}{qf_txt}{rn_txt}{bar}\x1b[K{div}{overlay}\x1b[{cur_r};{cur_c}H\x1b[?25h\x1b[?2026l"
+    imm cur_c: NUMBER = gw + (st.col - st.col_offset) + 1
+    frame = f"{frame}{qf_txt}{rn_txt}{bar}\x1b[K{sb_overlay}{div}{overlay}\x1b[{cur_r};{cur_c}H\x1b[?25h\x1b[?2026l"
     return frame
 
 # Syncs active tab metadata and renders the tabline (only called when >1 tab is open).
@@ -1454,6 +1462,47 @@ task handle_new_file(st: EditorState) -> EditorState:
         pal_sel: 0,
     )
 
+# Navigates the F1 Help cheatsheet overlay with Up/Down arrows and closes on Esc/Enter/F1/q.
+task handle_help_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
+    if ev.kind == term.KeyKind.Up:
+        mut next_sel: NUMBER = st.pal_sel - 1
+        if next_sel < 0:
+            next_sel = 9
+        return with_help_sel(st, next_sel)
+    if ev.kind == term.KeyKind.Down:
+        mut next_sel: NUMBER = st.pal_sel + 1
+        if next_sel > 9:
+            next_sel = 0
+        return with_help_sel(st, next_sel)
+    if ev.kind == term.KeyKind.Esc or ev.kind == term.KeyKind.Enter or ev.kind == term.KeyKind.Help or ev.kind == term.KeyKind.CtrlC:
+        return cancel_prompt(st)
+    if ev.kind == term.KeyKind.Char and ev.ch == "q":
+        return cancel_prompt(st)
+    return st
+
+task with_help_sel(st: EditorState, sel: NUMBER) -> EditorState:
+    return EditorState(
+        buf: st.buf,
+        tabbar: st.tabbar,
+        opts: st.opts,
+        ext: st.ext,
+        ide: st.ide,
+        row: st.row,
+        col: st.col,
+        row_offset: st.row_offset,
+        col_offset: st.col_offset,
+        rows: st.rows,
+        cols: st.cols,
+        status_msg: st.status_msg,
+        quit_warned: st.quit_warned,
+        should_quit: st.should_quit,
+        prompt_mode: st.prompt_mode,
+        prompt_input: st.prompt_input,
+        last_query: st.last_query,
+        pal_items: st.pal_items,
+        pal_sel: sel,
+    )
+
 task open_help_cmd(st: EditorState) -> EditorState:
     return enter_prompt(st, PromptMode.Help, "")
 
@@ -1998,7 +2047,7 @@ task switch_tab(st: EditorState, delta: NUMBER) -> EditorState:
 pub task handle_key(st: EditorState, ev: term.KeyEvent) -> EditorState:
     match st.prompt_mode:
         PromptMode.None -> return handle_normal_key(st, ev)
-        PromptMode.Help -> return cancel_prompt(st)
+        PromptMode.Help -> return handle_help_key(st, ev)
         PromptMode.ReplaceConfirm -> return handle_replace_confirm_key(st, ev)
         _ -> return handle_prompt_key(st, ev)
 
